@@ -1,0 +1,49 @@
+log_level: info
+
+# 扫描并发与队列
+concurrency: 500
+max_tasks: 10000
+timeout: 10
+retry_times: 3
+
+# 服务监听：默认仅本机，避免未鉴权 API 暴露到局域网
+bind_host: 127.0.0.1
+api_port: 8082
+proxy_port: 8083
+
+# 被动代理 HTTPS MITM（两个文件都存在时启用；需将 ca.crt 安装到浏览器信任根）
+proxy_ca_cert: ./certs/ca.crt
+proxy_ca_key: ./certs/ca.key
+
+# 数据库（口令从 .env.local 的 PG_PASSWORD 或环境变量 SKX_PG_PASSWORD 读取）
+postgresql:
+  host: localhost
+  port: 5432
+  user: postgres
+  dbname: skryx
+
+# 扫描行为
+user_agent: Skryx-Scanner/3.0
+max_depth: 3
+max_pages: 500
+rate_limit: 100
+
+# 外部引擎（官方二进制）
+nuclei_path: ./bin/nuclei.exe
+katana_path: ./bin/katana.exe
+templates_dir: ./templates/custom
+official_templates_dir: ./templates/nuclei-templates-10.5.4
+nuclei_rate_limit: 150
+nuclei_concurrency: 25
+
+output_dir: ./reports/
+output_format: json
+
+# 报告最多保留条数，超出后自动清理最旧报告
+report_retention: 200
+
+# 管理台登录：会话有效期、失败锁定与来源白名单（白名单建议通过 .env.local 覆盖）
+auth_session_ttl_hours: 12
+auth_max_attempts: 5
+auth_lockout_minutes: 15
+dashboard_port: 4000

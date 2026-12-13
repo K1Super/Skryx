@@ -1,0 +1,1 @@
+http://demo.testfire.net/search.jsp?query=test (GET)  # sqlmap.py --api -c C:\Users\Administrator\AppData\Local\Temp\sqlmapconfig-kiqggu4a
