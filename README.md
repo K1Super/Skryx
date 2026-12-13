@@ -6,6 +6,10 @@
 
 <p align="center">面向个人安全研究的顶级 Web 漏洞扫描平台</p>
 
+<p align="center">
+  <a href="https://github.com/K1Super/Skryx">github.com/K1Super/Skryx</a>
+</p>
+
 ## 概述
 
 Skryx 是一套个人自用的 Web 漏洞扫描平台，覆盖资产发现、模板化漏洞检测、被动流量分析、漏洞验证与报告输出。平台以本地原生进程方式运行，不依赖容器编排，适合个人授权测试、内网实验与安全研究。
