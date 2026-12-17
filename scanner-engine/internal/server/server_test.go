@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 func TestParseIntQuery(t *testing.T) {
@@ -51,6 +53,31 @@ func TestWriteJSON(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	if body["status"] != "ok" {
+		t.Fatalf("body = %#v", body)
+	}
+}
+
+func TestWriteErrorEnvelope(t *testing.T) {
+	handler := middleware.RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, r, http.StatusConflict, "任务已结束")
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/scan/tasks/t1/stop", nil))
+
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	var body struct {
+		Error struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			RequestID string `json:"request_id"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Error.Code != errCodeConflict || body.Error.Message != "任务已结束" || body.Error.RequestID == "" {
 		t.Fatalf("body = %#v", body)
 	}
 }

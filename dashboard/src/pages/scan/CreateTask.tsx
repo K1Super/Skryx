@@ -2,9 +2,10 @@ import React, { useMemo } from 'react'
 import { Card, Form, Input, Select, Button, InputNumber, message, Row, Col, Tag, Radio, Space, Typography } from 'antd'
 import { PlusOutlined, AimOutlined } from '@ant-design/icons'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import request from '../../utils/request'
 import { useTemplateList } from '../../hooks/useTemplates'
+import { formatDateTime } from '../../components/common'
 
 const { TextArea } = Input
 const { Option } = Select
@@ -17,6 +18,93 @@ const severityOptions = [
   { value: 'low', label: '低危' },
   { value: 'info', label: '信息' },
 ]
+
+interface LoginStepForm {
+  url?: string
+  method?: string
+  headers?: string
+  body?: string
+  extract_name?: string
+  extract_regex?: string
+}
+
+interface LoginFormValue {
+  success_status?: number
+  success_contains?: string
+  steps?: LoginStepForm[]
+}
+
+interface LoginStepPayload {
+  url: string
+  method: string
+  headers?: Record<string, string>
+  body?: string
+  extract?: Array<{ name: string; regex: string }>
+}
+
+interface LoginPayload {
+  success_status: number
+  success_contains: string
+  steps: LoginStepPayload[]
+}
+
+function parseHeaderJSON(text?: string): Record<string, string> | null {
+  if (!text || !text.trim()) {
+    return {}
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    const headers: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value !== 'string') {
+        return null
+      }
+      headers[key] = value
+    }
+    return headers
+  } catch {
+    return null
+  }
+}
+
+/** 把表单中的登录步骤转换为后端契约；返回 null 表示配置不合法。 */
+function buildLoginPayload(value?: LoginFormValue): LoginPayload | undefined | null {
+  const steps = (value?.steps || []).filter((step) => step?.url?.trim())
+  if (steps.length === 0) {
+    return undefined
+  }
+  const payloadSteps: LoginStepPayload[] = []
+  for (const step of steps) {
+    const headers = parseHeaderJSON(step.headers)
+    if (headers === null) {
+      return null
+    }
+    const extract: Array<{ name: string; regex: string }> = []
+    const name = step.extract_name?.trim()
+    const regex = step.extract_regex?.trim()
+    if (name || regex) {
+      if (!name || !regex) {
+        return null
+      }
+      extract.push({ name, regex })
+    }
+    payloadSteps.push({
+      url: step.url!.trim(),
+      method: step.method || 'GET',
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
+      body: step.body?.trim() || undefined,
+      extract: extract.length > 0 ? extract : undefined,
+    })
+  }
+  return {
+    success_status: value?.success_status || 0,
+    success_contains: value?.success_contains?.trim() || '',
+    steps: payloadSteps,
+  }
+}
 
 const CreateScanTask: React.FC = () => {
   const [form] = Form.useForm()
@@ -39,11 +127,20 @@ const CreateScanTask: React.FC = () => {
     label: `${tag.name}（${tag.count}）`,
   }))
 
+  const authorizationsQuery = useQuery({
+    queryKey: ['authorizations', 'active'],
+    queryFn: () => request.get('/authorizations', {
+      params: { status: 'active', page: 1, pageSize: 200 },
+    }) as Promise<{ data: Array<{ id: string; asset_value?: string; not_after: string }> }>,
+  })
+  const activeAuthorizations = authorizationsQuery.data?.data || []
+
   const startScanMutation = useMutation({
     mutationFn: (values: any) => request.post('/scan/start', {
       target: values.target,
       name: values.name,
       targetType: values.targetType,
+      authzId: values.authzId,
       scope: values.scope,
       excludePaths: values.excludePaths,
       concurrency: values.concurrency,
@@ -55,16 +152,17 @@ const CreateScanTask: React.FC = () => {
       severities: values.severities || [],
       cookies: values.cookies,
       headers: values.headers,
+      login: values.loginPayload,
     }) as Promise<any>,
     onSuccess: (resp) => {
       if (resp?.taskId) {
         message.success('扫描任务已启动！')
-        navigate('/scan/list?status=active')
+        navigate('/offense/campaigns?status=active')
       } else if (resp?.error) {
         message.error(resp.error)
       } else {
         message.success('扫描任务已提交')
-        navigate('/scan/list?status=active')
+        navigate('/offense/campaigns?status=active')
       }
     },
     onError: () => {
@@ -73,6 +171,10 @@ const CreateScanTask: React.FC = () => {
   })
 
   const onFinish = (values: any) => {
+    if (!values.authzId) {
+      message.warning('请选择授权记录')
+      return
+    }
     if (values.templateSet === 'official' && !(values.tags?.length) && !(values.severities?.length)) {
       message.warning('官方模板库需至少选择一个标签或严重级别')
       return
@@ -81,7 +183,12 @@ const CreateScanTask: React.FC = () => {
       message.warning('请先在模板中心选择模板')
       return
     }
-    startScanMutation.mutate(values)
+    const loginPayload = buildLoginPayload(values.login)
+    if (loginPayload === null) {
+      message.warning('登录流程配置不合法，请检查请求头 JSON、提取变量名与正则是否成对')
+      return
+    }
+    startScanMutation.mutate({ ...values, loginPayload })
   }
 
   return (
@@ -142,6 +249,21 @@ const CreateScanTask: React.FC = () => {
                 'http://192.168.1.100\n' +
                 '10.0.0.5'
               }
+            />
+          </Form.Item>
+
+          <Form.Item
+            label="授权记录"
+            name="authzId"
+            rules={[{ required: true, message: '请选择授权记录' }]}
+            extra={activeAuthorizations.length === 0 ? <Text type="danger">暂无有效授权，请先在资产与授权页创建</Text> : undefined}
+          >
+            <Select
+              disabled={activeAuthorizations.length === 0}
+              options={activeAuthorizations.map((authorization) => ({
+                value: authorization.id,
+                label: `${authorization.asset_value || authorization.id} · 到期 ${formatDateTime(authorization.not_after)}`,
+              }))}
             />
           </Form.Item>
 
@@ -259,13 +381,89 @@ const CreateScanTask: React.FC = () => {
           </Card>
 
           {/* 认证信息 */}
-          <Card size="small" title="认证与自定义头" style={{ marginBottom: 24 }}>
+          <Card size="small" title="认证与自定义头" style={{ marginBottom: 16 }}>
             <Form.Item label="登录Cookie" name="cookies">
               <TextArea rows={2} placeholder='session=abc123; token=xyz789' />
             </Form.Item>
             <Form.Item label="自定义请求头" name="headers">
               <TextArea rows={2} placeholder='{"X-Custom-Header": "value"}' />
             </Form.Item>
+          </Card>
+
+          {/* 登录流程 */}
+          <Card size="small" title="登录流程（可选）" style={{ marginBottom: 24 }}>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+              按顺序执行登录步骤，步骤间自动共享 Cookie；提取变量用 {'{{name}}'} 在后续步骤引用
+            </Text>
+            <Row gutter={24}>
+              <Col xs={24} md={12}>
+                <Form.Item label="成功状态码" name={['login', 'success_status']} extra="留空时最终状态码小于 400 即视为成功">
+                  <InputNumber min={100} max={599} style={{ width: '100%' }} placeholder="例如 200" />
+                </Form.Item>
+              </Col>
+              <Col xs={24} md={12}>
+                <Form.Item label="成功标识" name={['login', 'success_contains']} extra="最终响应正文需包含该文本">
+                  <Input placeholder="例如 Dashboard" />
+                </Form.Item>
+              </Col>
+            </Row>
+
+            <Form.List name={['login', 'steps']}>
+              {(fields, { add, remove }) => (
+                <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                  {fields.map((field, index) => (
+                    <Card
+                      key={field.key}
+                      size="small"
+                      title={`步骤 ${index + 1}`}
+                      extra={(
+                        <Button type="link" danger size="small" onClick={() => remove(field.name)}>
+                          移除
+                        </Button>
+                      )}
+                    >
+                      <Row gutter={24}>
+                        <Col xs={24} md={16}>
+                          <Form.Item
+                            label="URL"
+                            name={[field.name, 'url']}
+                            rules={[{ required: true, message: '请输入登录 URL' }]}
+                          >
+                            <Input placeholder="/login" />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={8}>
+                          <Form.Item label="方法" name={[field.name, 'method']} initialValue="GET">
+                            <Select options={[{ value: 'GET', label: 'GET' }, { value: 'POST', label: 'POST' }]} />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                      <Row gutter={24}>
+                        <Col xs={24} md={12}>
+                          <Form.Item label="提取变量名" name={[field.name, 'extract_name']}>
+                            <Input placeholder="csrf" />
+                          </Form.Item>
+                        </Col>
+                        <Col xs={24} md={12}>
+                          <Form.Item label="提取正则" name={[field.name, 'extract_regex']} extra="取第一个捕获组">
+                            <Input placeholder={'name="csrf" value="([^"]+)"'} />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                      <Form.Item label="请求头（JSON）" name={[field.name, 'headers']}>
+                        <TextArea rows={2} placeholder='{"X-CSRF-Token": "{{csrf}}"}' />
+                      </Form.Item>
+                      <Form.Item label="请求正文" name={[field.name, 'body']} extra="仅 POST 使用">
+                        <TextArea rows={2} placeholder="username=admin&password=***&csrf={{csrf}}" />
+                      </Form.Item>
+                    </Card>
+                  ))}
+                  <Button type="dashed" block icon={<PlusOutlined />} onClick={() => add({ method: 'GET' })}>
+                    添加登录步骤
+                  </Button>
+                </Space>
+              )}
+            </Form.List>
           </Card>
 
           {/* 操作按钮 */}

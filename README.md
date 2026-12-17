@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="logo/skryx-icon.png" width="88" alt="Skryx" />
-</p>
-
 <h1 align="center">Skryx</h1>
 
 <p align="center">面向个人安全研究的顶级 Web 漏洞扫描平台</p>
@@ -16,7 +12,9 @@ Skryx 是一套个人自用的 Web 漏洞扫描平台，覆盖资产发现、模
 
 ## 核心能力
 
+- 资产与授权：维护授权资产、路径/端口范围与有效期，扫描任务必须绑定 active 授权
 - 主动扫描：URL 发现、模板化漏洞检测、任务队列与结果持久化
+- 出站治理：katana、nuclei 等外置工具强制经任务级出站代理，越界目标与私网地址默认拒绝
 - 模板中心：检索官方 Nuclei 模板库与自定义模板，按来源、类型、严重级别、标签筛选
 - 被动代理：记录浏览器流量，查看请求与响应详情，一键投递扫描
 - 报告中心：任务与漏洞快照持久化，历史列表、在线预览、HTML 与 PDF 下载
@@ -46,7 +44,7 @@ API · 任务队列 · 模板检测 · 被动代理
 
 | 组件 | 版本 |
 |------|------|
-| Go | 1.21+ |
+| Go | 1.26+ |
 | Node.js | 18+ |
 | PostgreSQL | 15+ |
 | Python | 3.8+（SQLMap 子进程） |
@@ -71,29 +69,49 @@ cp .env.example .env.local
 
 ### Windows
 
+通过 PowerShell 7 运行统一入口：
+
 ```bat
-start.bat
+scripts\skx.ps1 start
 ```
 
-在菜单中选择 `[3] Start All Services`。管理脚本会自动加载 `.env.local`、检查环境、启动 PostgreSQL、扫描引擎与管理后台。
+常用命令：
+
+| 命令 | 说明 |
+|------|------|
+| `scripts\skx.ps1 check` | 检查依赖、配置与端口 |
+| `scripts\skx.ps1 init-db` | 初始化 PostgreSQL 数据库 |
+| `scripts\skx.ps1 start` | 执行迁移，启动控制面、扫描 worker、被动代理与内嵌控制台 |
+| `scripts\skx.ps1 status` | 查看端口、健康状态与进程记录 |
+| `scripts\skx.ps1 logs -Name scanner -Follow` | 实时查看日志 |
+| `scripts\skx.ps1 stop` | 停止守护进程与应用服务 |
+| `scripts\skx.ps1 build -Clean` | 构建前端、复制静态产物并编译单二进制 |
+| `scripts\skx.ps1 start -Dev` | 开发模式：额外启动 Vite 开发服务器（4000） |
+
+生产环境控制台由 `scanner.exe serve` 内嵌托管，不再依赖 `vite preview`。首次启动后先创建管理员，再在“资产与授权”页创建资产和授权，之后才能创建扫描任务。
 
 ### Linux
 
+统一 CLI 需要 PowerShell 7，所有命令与 Windows 一致：
+
 ```bash
-chmod +x start-native.sh register-service.sh
-./start-native.sh start
+pwsh -File scripts/skx.ps1 start
+pwsh -File scripts/skx.ps1 check
+pwsh -File scripts/skx.ps1 status
+pwsh -File scripts/skx.ps1 stop
 ```
 
 ### 访问地址
 
 | 服务 | 地址 |
 |------|------|
-| 管理后台 | http://localhost:4000 |
+| 管理后台与控制面 | http://localhost:8082 |
 | 扫描引擎 API | http://127.0.0.1:8082 |
 | 被动代理 | http://127.0.0.1:8083 |
+| 出站代理（内部） | http://127.0.0.1:8085 |
 | PostgreSQL | localhost:5432 |
 
-扫描引擎 API 与代理默认仅监听本机，可通过 `.env.local` 的 `BIND_HOST` 调整。
+控制面、被动代理与出站代理默认仅监听本机。远程管理请使用 SSH 隧道或 VPN，不提供公网管理台。开发模式下 Vite 控制台仍为 http://localhost:4000。
 
 ## 被动代理与 HTTPS
 
@@ -140,15 +158,27 @@ cd scanner-engine
 - 被动代理会记录请求头与正文，请在受控环境中使用
 - 数据库口令、CA 私钥等敏感文件已被 git 忽略，请妥善保管
 
+## 文档
+
+- [本地原生部署指南](docs/deployment.md)
+- [Web 注入攻击方式](docs/knowledge/web-injection.md)
+- [网络层与链路层攻击方式](docs/knowledge/network-attack.md)
+
 ## 目录结构
 
 ```
 Skryx/
-├── scanner-engine/        Go 扫描引擎与模板库
-├── dashboard/             管理后台
-├── scripts/               CI、冒烟与性能脚本
-├── docs/                  部署与攻击技术文档
-├── start.bat              Windows 原生部署管理
-├── start-native.sh        Linux 原生部署管理
+├── scanner-engine/        Go 控制面、扫描 worker、出站代理与内嵌控制台
+│   ├── cmd/skryx/         单二进制命令入口（serve / shield / migrate / audit / version）
+│   └── internal/          offense / egress / shared / webui / server / store
+├── dashboard/             React 管理后台
+├── scripts/               CI、冒烟、性能与服务管理 CLI
+│   └── skx.ps1            统一入口：检查 / 迁移 / 启停 / 构建 / 清理
+├── docs/
+│   ├── deployment.md      本地原生部署指南
+│   ├── api/openapi.yaml   控制面接口契约
+│   ├── design/            攻防一体平台生产方案
+│   └── knowledge/         Web 注入与网络攻击方式
+├── VERSION                单一版本源
 └── .env.example           环境配置模板
 ```

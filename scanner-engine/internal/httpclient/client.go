@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
@@ -45,6 +47,32 @@ func New(cfg *config.Config) *Client {
 		limiter:   rate.NewLimiter(rate.Limit(cfg.RateLimit), burst),
 		userAgent: cfg.UserAgent,
 	}
+}
+
+// NewWithProxy 在基础客户端上强制走任务出站代理，避免探测请求绕过授权。
+func NewWithProxy(cfg *config.Config, proxyURL string) *Client {
+	client := New(cfg)
+	if proxyURL == "" {
+		return client
+	}
+	parsed, err := url.Parse(proxyURL)
+	if err != nil || parsed.Host == "" {
+		return client
+	}
+	client.http.HTTPClient.Transport = &http.Transport{
+		Proxy: http.ProxyURL(parsed),
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	return client
 }
 
 // Do 发送请求并读取有限长度的响应体。

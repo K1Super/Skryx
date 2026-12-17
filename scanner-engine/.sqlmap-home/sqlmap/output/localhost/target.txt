@@ -1,1 +1,0 @@
-http://localhost:3001/login (GET)  # sqlmap.py --api -c C:\Users\Administrator\AppData\Local\Temp\sqlmapconfig-e_nx7qzu

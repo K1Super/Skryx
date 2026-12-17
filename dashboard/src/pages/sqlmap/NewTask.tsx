@@ -22,7 +22,7 @@ import {
   Typography,
 } from 'antd'
 import {
-  RocketOutlined, ReloadOutlined, SaveOutlined, CodeOutlined,
+  RocketOutlined, ReloadOutlined, CodeOutlined,
   AimOutlined, GlobalOutlined, ThunderboltOutlined, SearchOutlined,
   FileTextOutlined, BugOutlined, DatabaseOutlined, FolderOpenOutlined,
   DesktopOutlined, SettingOutlined, ToolOutlined, InfoCircleOutlined,
@@ -70,9 +70,6 @@ const PRESET_ICONS: Record<string, React.ReactNode> = {
   'database': <DatabaseOutlined />,
   'union': <ExperimentOutlined />,
 }
-
-// 默认展开的关键分组（其他折叠）
-const DEFAULT_ACTIVE_GROUPS = ['Target', 'Request', 'Injection', 'Detection', 'Enumeration']
 
 interface NewTaskProps {
   onTaskCreated?: (taskId: string) => void
@@ -143,7 +140,7 @@ const NewTask: React.FC<NewTaskProps> = ({ onTaskCreated }) => {
       if (resp?.success && resp.taskid) {
         message.success(`任务已创建: ${resp.taskid}`)
         onTaskCreated?.(resp.taskid)
-        navigate(`/sqlmap/tasks/${resp.taskid}`)
+        navigate(`/offense/exploit/${resp.taskid}`)
       } else {
         message.error(resp?.message || '任务创建失败')
       }
@@ -203,14 +200,6 @@ const NewTask: React.FC<NewTaskProps> = ({ onTaskCreated }) => {
     form.resetFields()
     form.setFieldsValue(DEFAULT_OPTIONS)
     message.info('表单已重置')
-  }
-
-  const handleSaveTemplate = () => {
-    const values = form.getFieldsValue()
-    const opts = serializeOptions(values)
-    const id = `sqlmap-tpl-${Date.now()}`
-    localStorage.setItem(id, JSON.stringify(opts))
-    message.success(`模板已保存（ID: ${id}）`)
   }
 
   // 显示当前生成的 JSON 预览
@@ -338,7 +327,6 @@ const NewTask: React.FC<NewTaskProps> = ({ onTaskCreated }) => {
 
       <Form form={form} layout="vertical" preserve>
         <Collapse
-          defaultActiveKey={DEFAULT_ACTIVE_GROUPS}
           items={collapseItems}
         />
       </Form>
@@ -359,11 +347,6 @@ const NewTask: React.FC<NewTaskProps> = ({ onTaskCreated }) => {
             <Tooltip title="预览将要提交给 sqlmapapi 的 JSON 选项">
               <Button icon={<CodeOutlined />} onClick={handlePreview}>
                 预览 JSON
-              </Button>
-            </Tooltip>
-            <Tooltip title="保存当前表单为模板（本地）">
-              <Button icon={<SaveOutlined />} onClick={handleSaveTemplate}>
-                存为模板
               </Button>
             </Tooltip>
           </Space>

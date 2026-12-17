@@ -18,7 +18,7 @@
 import React from 'react'
 import {
   Card, Row, Col, Typography, Empty, Alert, Tag, Form, Input,
-  Button, message, Tooltip, Descriptions, Collapse, Tabs,
+  Button, message, Tooltip, Descriptions, Collapse, Tabs, Modal,
 } from 'antd'
 import {
   DesktopOutlined, GlobalOutlined, BugOutlined,
@@ -65,19 +65,36 @@ export default function OSTakeoverPanel({ groupedData, taskId }: OSTakeoverPanel
     },
   })
 
-  const handleRunOSCmd = (cmd: string) => {
-    runMutation.mutate({
-      // 设置 osCmd 选项 + 重启任务
-      option: { osCmd: cmd },
-      successMessage: `已触发 osCmd 执行: ${cmd}`,
+  // 高危能力统一二次确认：命令与动作先回显，确认后才会下发到目标。
+  const confirmAndRun = (option: Record<string, boolean | string>, successMessage: string, title: string, content: string) => {
+    Modal.confirm({
+      title,
+      content,
+      okText: '确认执行',
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: () => runMutation.mutateAsync({ option, successMessage }).catch(() => undefined),
     })
   }
 
+  const handleRunOSCmd = (cmd: string) => {
+    if (runMutation.isPending) return
+    confirmAndRun(
+      { osCmd: cmd },
+      `已触发 osCmd 执行: ${cmd}`,
+      '确认执行系统命令',
+      `将在目标主机上执行命令：${cmd}`,
+    )
+  }
+
   const handleTriggerOSAction = (action: 'osShell' | 'osPwn' | 'privEsc') => {
-    runMutation.mutate({
-      option: { [action]: true },
-      successMessage: `已触发 ${action}（注：交互式 shell 需在 sqlmap 命令行执行）`,
-    })
+    if (runMutation.isPending) return
+    confirmAndRun(
+      { [action]: true },
+      `已触发 ${action}（注：交互式 shell 需在 sqlmap 命令行执行）`,
+      '确认触发高危操作',
+      `将对该任务触发 ${action}，可能在被测主机上执行代码`,
+    )
   }
 
   const tabItems = [

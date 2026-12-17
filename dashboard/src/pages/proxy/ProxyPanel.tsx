@@ -4,7 +4,8 @@ import {
 } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
-import request from '../../utils/request'
+import { useQuery } from '@tanstack/react-query'
+import request, { extractErrorMessage } from '../../utils/request'
 import { SkxTable, formatDateTime } from '../../components/common'
 import PageActions from '../../components/PageActions'
 import { palette } from '../../lib/design'
@@ -20,6 +21,19 @@ const methodOptions = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'CONNECT'].map((
 }))
 
 const sensitiveHeaderPattern = /(authorization|cookie|token|api[-_]?key|secret)/i
+
+// 只读方法才能进入重放工作台；敏感头不预填，避免把捕获到的凭据带进表单。
+const replayableMethods = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function replaySafeHeaders(headers?: Record<string, string>): Record<string, string> {
+  const safe: Record<string, string> = {}
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (!sensitiveHeaderPattern.test(key)) {
+      safe[key] = value
+    }
+  }
+  return safe
+}
 
 function formatBytes(value: number): string {
   if (!value || value < 0) {
@@ -53,10 +67,20 @@ const ProxyPanel: React.FC = () => {
   const [search, setSearch] = useState('')
   const [detailID, setDetailID] = useState<string | undefined>(undefined)
   const [showSensitive, setShowSensitive] = useState(false)
+  const [pendingFlow, setPendingFlow] = useState<ProxyFlowItem | null>(null)
+  const [authzID, setAuthzID] = useState<string | undefined>(undefined)
+  const [scanPending, setScanPending] = useState(false)
 
   const statusQuery = useProxyStatus()
   const flowQuery = useProxyFlows({ host, method, search, page, pageSize })
   const detailQuery = useProxyFlowDetail(detailID)
+  const authorizationsQuery = useQuery({
+    queryKey: ['authorizations', 'active'],
+    queryFn: () => request.get('/authorizations', {
+      params: { status: 'active', page: 1, pageSize: 200 },
+    }) as Promise<{ data: Array<{ id: string; asset_value?: string; not_after: string }> }>,
+  })
+  const activeAuthorizations = authorizationsQuery.data?.data || []
 
   const status = statusQuery.data
   const flows = flowQuery.data?.data || []
@@ -71,23 +95,35 @@ const ProxyPanel: React.FC = () => {
   }
 
   const scanFlow = (flow: ProxyFlowItem) => {
-    Modal.confirm({
-      title: '投递扫描',
-      content: `将使用 ${flow.method} ${flow.url} 与该请求的头部创建官方模板（严重/高危）扫描任务`,
-      okText: '创建扫描',
-      cancelText: '取消',
-      centered: true,
-      onOk: async () => {
-        try {
-          const resp = await request.post(`/proxy/flows/${flow.id}/scan`, {}) as { taskId?: string }
-          message.success(`扫描任务已创建${resp?.taskId ? `：${resp.taskId}` : ''}`)
-          navigate('/scan/list?status=active')
-        } catch (err: any) {
-          message.error(err?.response?.data?.error || '投递扫描失败')
-          throw err
-        }
-      },
+    setAuthzID(undefined)
+    setPendingFlow(flow)
+  }
+
+  const replayFlow = (flow: ProxyFlowItem) => {
+    navigate('/offense/replay', {
+      state: { url: flow.url, method: flow.method, headers: replaySafeHeaders(flow.req_headers) },
     })
+  }
+
+  const submitProxyScan = async () => {
+    if (!pendingFlow) {
+      return
+    }
+    if (!authzID) {
+      message.warning('请选择授权记录')
+      return
+    }
+    setScanPending(true)
+    try {
+      const resp = await request.post(`/proxy/flows/${pendingFlow.id}/scan`, { authzId: authzID }) as { taskId?: string }
+      message.success(`扫描任务已创建${resp?.taskId ? `：${resp.taskId}` : ''}`)
+      setPendingFlow(null)
+      navigate('/offense/campaigns?status=active')
+    } catch (err: any) {
+      message.error(extractErrorMessage(err, '投递扫描失败'))
+    } finally {
+      setScanPending(false)
+    }
   }
 
   const downloadCA = async () => {
@@ -95,7 +131,7 @@ const ProxyPanel: React.FC = () => {
       const response = await fetch('/api/proxy/ca')
       if (!response.ok) {
         const payload = await response.json().catch(() => null)
-        throw new Error(payload?.error || 'CA 证书尚未生成')
+        throw new Error(extractErrorMessage(payload, 'CA 证书尚未生成'))
       }
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)
@@ -126,7 +162,7 @@ const ProxyPanel: React.FC = () => {
           setPage(1)
           await flowQuery.refetch()
         } catch (err: any) {
-          message.error(err?.response?.data?.error || '清空失败')
+          message.error(extractErrorMessage(err, '清空失败'))
           throw err
         }
       },
@@ -211,12 +247,21 @@ const ProxyPanel: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      width: 160,
+      width: 210,
       fixed: 'right' as const,
       render: (_: unknown, flow: ProxyFlowItem) => (
         <Space size={4}>
           <Button type="link" size="small" onClick={() => openDetail(flow)}>详情</Button>
           <Button type="link" size="small" onClick={() => scanFlow(flow)}>投递扫描</Button>
+          <Button
+            type="link"
+            size="small"
+            disabled={!replayableMethods.has(flow.method)}
+            title={replayableMethods.has(flow.method) ? undefined : '仅 GET/HEAD/OPTIONS 支持重放'}
+            onClick={() => replayFlow(flow)}
+          >
+            重放
+          </Button>
         </Space>
       ),
     },
@@ -385,13 +430,49 @@ const ProxyPanel: React.FC = () => {
             <Text type="secondary" style={{ fontSize: 12 }}>响应正文预览最多保留 64KB，请求正文最多 16KB，敏感头默认脱敏显示</Text>
 
             <div style={{ marginTop: 16 }}>
-              <Button type="primary" onClick={() => scanFlow(detail)}>投递扫描</Button>
+              <Space>
+                <Button type="primary" onClick={() => scanFlow(detail)}>投递扫描</Button>
+                <Button
+                  disabled={!replayableMethods.has(detail.method)}
+                  onClick={() => replayFlow(detail)}
+                >
+                  重放请求
+                </Button>
+              </Space>
             </div>
           </>
         ) : (
           <Text type="secondary">记录不存在或已清理</Text>
         )}
       </Drawer>
+
+      <Modal
+        open={pendingFlow !== null}
+        title="投递扫描"
+        okText="创建扫描"
+        cancelText="取消"
+        centered
+        confirmLoading={scanPending}
+        onOk={submitProxyScan}
+        onCancel={() => setPendingFlow(null)}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Text>{pendingFlow?.method} {pendingFlow?.url}</Text>
+          {activeAuthorizations.length === 0 && (
+            <Text type="danger">暂无有效授权，请先在资产与授权页创建</Text>
+          )}
+          <Select
+            style={{ width: '100%' }}
+            value={authzID}
+            onChange={setAuthzID}
+            disabled={activeAuthorizations.length === 0}
+            options={activeAuthorizations.map((authorization) => ({
+              value: authorization.id,
+              label: `${authorization.asset_value || authorization.id} · 到期 ${formatDateTime(authorization.not_after)}`,
+            }))}
+          />
+        </Space>
+      </Modal>
     </>
   )
 }

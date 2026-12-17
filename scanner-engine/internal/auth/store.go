@@ -37,7 +37,7 @@ func newAuthStore(ctx context.Context, dsn string) (*authStore, error) {
 	}
 
 	s := &authStore{pool: pool}
-	if err := s.ensureSchema(ctx); err != nil {
+	if err := s.verifySchema(ctx); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -50,44 +50,18 @@ func (s *authStore) close() {
 	}
 }
 
-func (s *authStore) ensureSchema(ctx context.Context) error {
-	statements := []string{
-		`CREATE SCHEMA IF NOT EXISTS scanner`,
-		`CREATE TABLE IF NOT EXISTS scanner.admin_users (
-			id uuid PRIMARY KEY,
-			username text NOT NULL UNIQUE,
-			password_hash text NOT NULL,
-			created_at timestamptz NOT NULL DEFAULT now(),
-			updated_at timestamptz NOT NULL DEFAULT now()
-		)`,
-		`CREATE TABLE IF NOT EXISTS scanner.admin_sessions (
-			id uuid PRIMARY KEY,
-			user_id uuid NOT NULL REFERENCES scanner.admin_users(id) ON DELETE CASCADE,
-			token_hash text NOT NULL UNIQUE,
-			remote_addr text NOT NULL DEFAULT '',
-			user_agent text NOT NULL DEFAULT '',
-			created_at timestamptz NOT NULL DEFAULT now(),
-			expires_at timestamptz NOT NULL
-		)`,
-		`CREATE INDEX IF NOT EXISTS admin_sessions_expires_at_idx ON scanner.admin_sessions (expires_at)`,
-		`CREATE TABLE IF NOT EXISTS scanner.auth_audit_logs (
-			id uuid PRIMARY KEY,
-			actor text NOT NULL DEFAULT '',
-			event text NOT NULL,
-			method text NOT NULL DEFAULT '',
-			path text NOT NULL DEFAULT '',
-			status integer NOT NULL DEFAULT 0,
-			remote_addr text NOT NULL DEFAULT '',
-			user_agent text NOT NULL DEFAULT '',
-			detail text NOT NULL DEFAULT '',
-			created_at timestamptz NOT NULL DEFAULT now()
-		)`,
-		`CREATE INDEX IF NOT EXISTS auth_audit_logs_created_at_idx ON scanner.auth_audit_logs (created_at DESC)`,
+// verifySchema 只校验认证表是否已由 skryx migrate 创建，不在运行期建表。
+func (s *authStore) verifySchema(ctx context.Context) error {
+	var ready bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT to_regclass('scanner.admin_users') IS NOT NULL
+		   AND to_regclass('scanner.admin_sessions') IS NOT NULL
+		   AND to_regclass('scanner.auth_audit_logs') IS NOT NULL
+	`).Scan(&ready); err != nil {
+		return fmt.Errorf("检测认证表失败: %w", err)
 	}
-	for _, statement := range statements {
-		if _, err := s.pool.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("初始化认证表失败: %w", err)
-		}
+	if !ready {
+		return fmt.Errorf("认证表未初始化，请先执行 skryx migrate")
 	}
 	return nil
 }
@@ -99,14 +73,29 @@ func (s *authStore) initialized(ctx context.Context) (bool, error) {
 	return exists, err
 }
 
-// createFirstUser 以单条原子语句保证并发初始化时只有一个请求成功。
+// adminInitLockKey 是管理员初始化的事务级咨询锁编号，串行化并发初始化请求。
+const adminInitLockKey int64 = 731926501
+
+// createFirstUser 在事务内以咨询锁 + 空表判断保证并发初始化时只有一个请求成功。
 func (s *authStore) createFirstUser(ctx context.Context, id, username, passwordHash string) (bool, error) {
-	tag, err := s.pool.Exec(ctx,
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, adminInitLockKey); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx,
 		`INSERT INTO scanner.admin_users (id, username, password_hash)
 		 SELECT $1, $2, $3
 		 WHERE NOT EXISTS (SELECT 1 FROM scanner.admin_users)`,
 		id, username, passwordHash)
 	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() > 0, nil
@@ -150,15 +139,25 @@ func (s *authStore) insertSession(ctx context.Context, id, userID, tokenHash, re
 	return err
 }
 
-// sessionUser 按令牌哈希查询未过期会话所属的管理员。
-func (s *authStore) sessionUser(ctx context.Context, tokenHash string, now time.Time) (userID, username string, err error) {
+// sessionUser 按令牌哈希查询未过期且未空闲超时的会话所属管理员。
+func (s *authStore) sessionUser(ctx context.Context, tokenHash string, now, idleSince time.Time) (userID, username string, err error) {
 	err = s.pool.QueryRow(ctx,
 		`SELECT u.id, u.username
 		 FROM scanner.admin_sessions s
 		 JOIN scanner.admin_users u ON u.id = s.user_id
-		 WHERE s.token_hash = $1 AND s.expires_at > $2`,
-		tokenHash, now).Scan(&userID, &username)
+		 WHERE s.token_hash = $1 AND s.expires_at > $2 AND s.last_seen_at > $3`,
+		tokenHash, now, idleSince).Scan(&userID, &username)
 	return userID, username, err
+}
+
+// touchSession 刷新会话最后活跃时间；按分钟节流，避免每次请求都写库。
+func (s *authStore) touchSession(ctx context.Context, tokenHash string, now time.Time) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE scanner.admin_sessions
+		 SET last_seen_at = $2::timestamptz
+		 WHERE token_hash = $1 AND last_seen_at < $2::timestamptz - interval '1 minute'`,
+		tokenHash, now)
+	return err
 }
 
 func (s *authStore) deleteSession(ctx context.Context, tokenHash string) error {
@@ -206,23 +205,4 @@ type auditEntry struct {
 	RemoteAddr string
 	UserAgent  string
 	Detail     string
-}
-
-func (s *authStore) insertAudit(ctx context.Context, id string, entry auditEntry, at time.Time) error {
-	_, err := s.pool.Exec(ctx,
-		`INSERT INTO scanner.auth_audit_logs
-		 (id, actor, event, method, path, status, remote_addr, user_agent, detail, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		id, entry.Actor, entry.Event, entry.Method, entry.Path, entry.Status,
-		entry.RemoteAddr, entry.UserAgent, entry.Detail, at)
-	return err
-}
-
-func (s *authStore) deleteAuditBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	tag, err := s.pool.Exec(ctx,
-		`DELETE FROM scanner.auth_audit_logs WHERE created_at < $1`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
 }

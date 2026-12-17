@@ -10,6 +10,11 @@ retry_times: 3
 bind_host: 127.0.0.1
 api_port: 8082
 proxy_port: 8083
+# 被动代理独立绑定，默认仅回环；与 bind_host 分离，防止 MITM 端口随 API 一起外露
+proxy_bind_host: 127.0.0.1
+
+# 扫描队列 worker 数（1-16），任务重试次数沿用 retry_times
+scan_workers: 2
 
 # 被动代理 HTTPS MITM（两个文件都存在时启用；需将 ca.crt 安装到浏览器信任根）
 proxy_ca_cert: ./certs/ca.crt
@@ -28,6 +33,9 @@ max_depth: 3
 max_pages: 500
 rate_limit: 100
 
+# SQLMap 高危选项（os-shell、文件读写、全量导出）默认关闭，仅建议在隔离环境开启
+sqlmap_allow_dangerous: false
+
 # 外部引擎（官方二进制）
 nuclei_path: ./bin/nuclei.exe
 katana_path: ./bin/katana.exe
@@ -41,6 +49,24 @@ output_format: json
 
 # 报告最多保留条数，超出后自动清理最旧报告
 report_retention: 200
+
+# 防护数据面：数据口默认回环；公网绑定需 SHIELD_ALLOW_PUBLIC=true 且已配置 TLS
+shield_http_addr: 127.0.0.1:8088
+shield_https_addr: 127.0.0.1:8443
+shield_admin_addr: 127.0.0.1:8084
+shield_admin_token_file: ./data/shield/admin.token
+shield_reload_seconds: 5
+# 静态证书目录：{域名}.crt 与 {域名}.key（私钥 0600）
+shield_cert_dir: ./data/shield/certs
+shield_acme_enabled: false
+shield_acme_cache_dir: ./data/shield/acme
+shield_allow_public: false
+
+# 告警与 dead-man：webhook 为空时只写结构化日志
+alert_enabled: true
+alert_interval_seconds: 30
+alert_queue_backlog: 1000
+alert_evidence_quota_bytes: 21474836480
 
 # 管理台登录：会话有效期、失败锁定与来源白名单（白名单建议通过 .env.local 覆盖）
 auth_session_ttl_hours: 12

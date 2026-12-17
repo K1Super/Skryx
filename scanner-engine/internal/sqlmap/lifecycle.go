@@ -43,19 +43,3 @@ func ShutdownSqlMap(m *Manager) {
 	}
 	log.Println("[SQLMap] manager stopped")
 }
-
-// EnsureRunning 确保子进程存活，否则尝试重启
-// 由调用方按需触发（例如每次 /api/sqlmap/proxy/* 请求前可选调用）
-func EnsureRunning(m *Manager) bool {
-	if m == nil {
-		return false
-	}
-	if m.IsRunning() {
-		return true
-	}
-	if err := m.Start(); err != nil {
-		log.Printf("[SQLMap] auto-restart failed: %v\n", err)
-		return false
-	}
-	return true
-}

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/go-chi/chi/v5/middleware"
 	"go.uber.org/zap"
 )
 
@@ -17,13 +18,33 @@ const actorContextKey contextKey = "skryx-auth-actor"
 
 type contextKey string
 
-// publicPaths 是不需要会话即可访问的端点：健康检查与登录前状态查询。
+// Actor 返回当前已认证请求的用户名；未认证时返回空字符串。
+func Actor(ctx context.Context) string {
+	actor, _ := ctx.Value(actorContextKey).(string)
+	return actor
+}
+
+// publicPaths 是不需要会话即可访问的端点：健康检查、登录前状态查询与管理台静态资源。
 var publicPaths = map[string]struct{}{
 	"/health":          {},
 	"/health/live":     {},
 	"/api/auth/status": {},
 	"/api/auth/setup":  {},
 	"/api/auth/login":  {},
+}
+
+// isPublicPath 区分 API 与内嵌控制台静态资源。
+// 静态资源本身不含业务数据，真正的数据访问仍由 /api 守卫。
+func isPublicPath(path string) bool {
+	if _, ok := publicPaths[path]; ok {
+		return true
+	}
+	if path == "/api" || strings.HasPrefix(path, "/api/") ||
+		path == "/sqlmap" || strings.HasPrefix(path, "/sqlmap/") ||
+		path == "/health" || strings.HasPrefix(path, "/health/") {
+		return false
+	}
+	return true
 }
 
 // Middleware 由外到内依此执行 Host 校验、跨站来源校验、会话校验与写操作审计。
@@ -35,11 +56,13 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 func (m *Manager) hostGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := normalizeHost(r.Host)
-		if host != "" {
-			if _, ok := m.allowedHosts[host]; !ok {
-				writeAuthError(w, http.StatusForbidden, "请求 Host 不在允许范围内")
-				return
-			}
+		if host == "" {
+			writeAuthError(w, r, http.StatusForbidden, "invalid_host", "请求缺少 Host")
+			return
+		}
+		if _, ok := m.allowedHosts[host]; !ok {
+			writeAuthError(w, r, http.StatusForbidden, "invalid_host", "请求 Host 不在允许范围内")
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -62,18 +85,18 @@ func (m *Manager) originGuard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if sameOrigin(origin, r) {
+		if m.sameOrigin(origin, r) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		writeAuthError(w, http.StatusForbidden, "请求来源不在允许范围内")
+		writeAuthError(w, r, http.StatusForbidden, "invalid_origin", "请求来源不在允许范围内")
 	})
 }
 
 // auditGuard 为写操作记录审计。请求体不落库，避免口令、扫描目标等敏感内容进入审计表。
 func (m *Manager) auditGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isSafeMethod(r.Method) || strings.HasPrefix(r.URL.Path, "/api/auth/") {
+		if isSafeMethod(r.Method) || strings.HasPrefix(r.URL.Path, "/api/auth/") || isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -95,7 +118,7 @@ func (m *Manager) auditGuard(next http.Handler) http.Handler {
 
 func (m *Manager) authGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := publicPaths[r.URL.Path]; ok {
+		if isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -105,13 +128,13 @@ func (m *Manager) authGuard(next http.Handler) http.Handler {
 				if sessionToken(r) != "" {
 					m.ClearSessionCookie(w)
 				}
-				writeAuthError(w, http.StatusUnauthorized, ErrUnauthenticated.Error())
+				writeAuthError(w, r, http.StatusUnauthorized, "unauthenticated", ErrUnauthenticated.Error())
 				return
 			}
 			if m.log != nil {
 				m.log.Error("校验管理台会话失败", zap.Error(err))
 			}
-			writeAuthError(w, http.StatusInternalServerError, "认证服务暂时不可用")
+			writeAuthError(w, r, http.StatusInternalServerError, "internal_error", "认证服务暂时不可用")
 			return
 		}
 		ctx := context.WithValue(r.Context(), actorContextKey, username)
@@ -128,23 +151,30 @@ func isSafeMethod(method string) bool {
 	}
 }
 
-func sameOrigin(origin string, r *http.Request) bool {
+func (m *Manager) sameOrigin(origin string, r *http.Request) bool {
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.Host == "" {
 		return false
 	}
 	scheme := "http"
-	if isHTTPS(r) {
+	if m.isHTTPS(r) {
 		scheme = "https"
 	}
 	return normalizeOrigin(scheme+"://"+r.Host) == normalizeOrigin(origin)
 }
 
-func writeAuthError(w http.ResponseWriter, status int, detail string) {
+// writeAuthError 与 server 包共用同一错误信封，request_id 取自外层 chi RequestID 中间件。
+func writeAuthError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": detail})
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"error": map[string]string{
+			"code":       code,
+			"message":    message,
+			"request_id": middleware.GetReqID(r.Context()),
+		},
+	})
 }
 
 // statusRecorder 记录响应状态码，并把可选接口透传给底层 ResponseWriter，

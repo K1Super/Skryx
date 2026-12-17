@@ -18,14 +18,18 @@ import (
 	"go.uber.org/zap"
 
 	"skryx/scanner/internal/auth"
+	"skryx/scanner/internal/store"
 )
 
-// newTestAuthManager 在独立数据库中创建认证实例；未设置管理连接串时跳过。
-func newTestAuthManager(t *testing.T) *auth.Manager {
+// newTestDatabaseDSN 在独立数据库中执行迁移并返回连接串；未设置管理连接串时跳过。
+func newTestDatabaseDSN(t *testing.T) string {
 	t.Helper()
-	adminDSN := os.Getenv("SKX_TEST_PG_ADMIN_DSN")
+	adminDSN := os.Getenv("SKX_TEST_PG_DSN")
 	if adminDSN == "" {
-		t.Skip("SKX_TEST_PG_ADMIN_DSN not set; skipping PostgreSQL integration tests")
+		adminDSN = os.Getenv("SKX_TEST_PG_ADMIN_DSN")
+	}
+	if adminDSN == "" {
+		t.Skip("SKX_TEST_PG_DSN not set; skipping PostgreSQL integration tests")
 	}
 
 	ctx := context.Background()
@@ -57,8 +61,18 @@ func newTestAuthManager(t *testing.T) *auth.Manager {
 		RawQuery: "sslmode=disable",
 	}
 
-	manager, err := auth.New(ctx, auth.Options{
-		DSN:         target.String(),
+	if err := store.Migrate(ctx, target.String()); err != nil {
+		t.Fatalf("migrate auth test database: %v", err)
+	}
+	return target.String()
+}
+
+// newTestAuthManager 在独立数据库中创建认证实例；未设置管理连接串时跳过。
+func newTestAuthManager(t *testing.T) *auth.Manager {
+	t.Helper()
+	dsn := newTestDatabaseDSN(t)
+	manager, err := auth.New(context.Background(), auth.Options{
+		DSN:         dsn,
 		BindHost:    "127.0.0.1",
 		SessionTTL:  time.Hour,
 		MaxAttempts: 5,

@@ -7,7 +7,7 @@ import {
 } from '@ant-design/icons'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import request from '../../utils/request'
+import request, { extractErrorMessage } from '../../utils/request'
 import { useTaskSelection } from '../../hooks/useTaskSelection'
 import TaskSelector from '../../components/TaskSelector'
 import {
@@ -53,7 +53,7 @@ const Reports: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['reports'] })
     },
     onError: (err: any) => {
-      message.error(err?.response?.data?.error || '生成报告失败')
+      message.error(extractErrorMessage(err, '生成报告失败'))
     },
   })
 
@@ -63,7 +63,7 @@ const Reports: React.FC = () => {
       const response = await fetch(`/api/reports/${reportID}/${format}`)
       if (!response.ok) {
         const payload = await response.json().catch(() => null)
-        throw new Error(payload?.error || `导出失败（${response.status}）`)
+        throw new Error(extractErrorMessage(payload, `导出失败（${response.status}）`))
       }
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)
@@ -101,7 +101,7 @@ const Reports: React.FC = () => {
           }
           queryClient.invalidateQueries({ queryKey: ['reports'] })
         } catch (err: any) {
-          message.error(err?.response?.data?.error || '删除报告失败')
+          message.error(extractErrorMessage(err, '删除报告失败'))
           throw err
         }
       },
@@ -329,7 +329,7 @@ const Reports: React.FC = () => {
             title="暂无历史报告"
             description="选择一个扫描任务后点击“生成报告”"
             actionText={taskId ? '生成报告' : '创建扫描任务'}
-            onAction={() => (taskId ? generate.mutate(taskId) : navigate('/scan/create'))}
+            onAction={() => (taskId ? generate.mutate(taskId) : navigate('/offense/campaigns/new'))}
             simple
           />
         ) : (

@@ -10,11 +10,17 @@ import {
   DatabaseOutlined,
   ApiOutlined,
   SettingOutlined,
+  SafetyCertificateOutlined,
+  SafetyOutlined,
+  AlertOutlined,
+  LineChartOutlined,
+  NodeIndexOutlined,
   UserOutlined,
   LogoutOutlined,
   LockOutlined,
   PlusOutlined,
-  DownOutlined,
+  AuditOutlined,
+  SendOutlined,
 } from '@ant-design/icons'
 import { Outlet, useNavigate, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -22,6 +28,7 @@ import NotificationBell from './components/NotificationBell'
 import ChangePasswordModal from './components/ChangePasswordModal'
 import { PageActionsProvider } from './components/PageActions'
 import { useAuth } from './auth/AuthContext'
+import { useLiveEvents } from './hooks/liveEvents'
 import request, { extractErrorMessage } from './utils/request'
 import type { TaskListResponse } from './pages/scan/taskUtils'
 
@@ -32,13 +39,20 @@ const SIDER_WIDTH = 236
 // 页面说明统一由应用外壳渲染到顶部状态栏左侧，页面内不再重复标题与说明
 const PAGE_CONTEXT: Array<{ path: string; description: string }> = [
   { path: '/', description: '引擎运行态、任务进度与最近发现' },
-  { path: '/scan/create', description: '配置扫描参数后启动任务，系统将自动执行信息收集 → 爬虫抓取 → 漏洞检测 → 结果分析' },
-  { path: '/scan/list', description: '全部历史任务与运行状态' },
-  { path: '/templates', description: '检索官方与自定义模板，可携带选择结果创建扫描任务' },
-  { path: '/vulnerabilities', description: '按任务查看漏洞明细、分布与修复对比' },
+  { path: '/offense/campaigns/new', description: '配置扫描参数后启动任务，系统将自动执行信息收集 → 爬虫抓取 → 漏洞检测 → 结果分析' },
+  { path: '/offense/campaigns', description: '全部历史任务与运行状态' },
+  { path: '/offense/templates', description: '检索官方与自定义模板，可携带选择结果创建扫描任务' },
+  { path: '/offense/findings', description: '按任务查看漏洞明细、分布与修复对比' },
   { path: '/reports', description: '保存任务与漏洞快照，预览或导出 HTML / PDF' },
-  { path: '/sqlmap', description: 'sqlmap 引擎驱动的注入检测、枚举与接管' },
-  { path: '/proxy', description: '捕获浏览器流量并一键投递扫描' },
+  { path: '/offense/exploit', description: 'sqlmap 引擎驱动的注入检测、枚举与接管' },
+  { path: '/offense/proxy', description: '捕获浏览器流量并一键投递扫描' },
+  { path: '/offense/replay', description: '对授权目标发起只读重放，响应正文自动留存为证据' },
+  { path: '/shield/sites', description: '接入防护站点、验证域名归属并切换观察或阻断模式' },
+  { path: '/shield/events', description: '查看规则命中、阻断、限速与防护异常事件' },
+  { path: '/closure/proposals', description: '把授权发现转换为防护规则，编译诊断通过后进入观测、回放与晋级' },
+  { path: '/closure/coverage', description: '防护覆盖率、验证覆盖率、有效率与误报率，按漏洞类与站点拆分' },
+  { path: '/assets/authorizations', description: '维护授权资产与有效期，扫描任务必须绑定有效授权' },
+  { path: '/approvals', description: 'S2/S3 高危动作的一次性审批与执行范围限制' },
   { path: '/settings', description: '引擎运行状态与本地配置' },
 ]
 
@@ -46,6 +60,7 @@ const App: React.FC = () => {
   const navigate = useNavigate()
   const location = useLocation()
   const { status, logout } = useAuth()
+  useLiveEvents()
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null)
 
@@ -76,18 +91,27 @@ const App: React.FC = () => {
     { key: '/', icon: <CompassOutlined />, label: '态势总览' },
     { type: 'divider' },
     {
-      key: '/scan/list',
+      key: '/offense/campaigns',
       icon: <ScanOutlined />,
       label: navLabel('扫描任务', runningCount),
     },
-    { key: '/templates', icon: <AppstoreOutlined />, label: '模板中心' },
+    { key: '/offense/templates', icon: <AppstoreOutlined />, label: '模板中心' },
     { type: 'divider' },
-    { key: '/vulnerabilities', icon: <BugOutlined />, label: '漏洞' },
+    { key: '/offense/findings', icon: <BugOutlined />, label: '漏洞' },
     { key: '/reports', icon: <FileTextOutlined />, label: '报告中心' },
     { type: 'divider' },
-    { key: '/sqlmap', icon: <DatabaseOutlined />, label: 'SQLMap 注入' },
+    { key: '/offense/exploit', icon: <DatabaseOutlined />, label: 'SQLMap 注入' },
     { type: 'divider' },
-    { key: '/proxy', icon: <ApiOutlined />, label: '被动代理' },
+    { key: '/assets/authorizations', icon: <SafetyCertificateOutlined />, label: '资产与授权' },
+    { key: '/approvals', icon: <AuditOutlined />, label: '审批' },
+    { key: '/offense/proxy', icon: <ApiOutlined />, label: '被动代理' },
+    { key: '/offense/replay', icon: <SendOutlined />, label: '请求重放' },
+    { type: 'divider' },
+    { key: '/shield/sites', icon: <SafetyOutlined />, label: '防护站点' },
+    { key: '/shield/events', icon: <AlertOutlined />, label: '防护事件' },
+    { key: '/closure/proposals', icon: <NodeIndexOutlined />, label: '闭环提案' },
+    { key: '/closure/coverage', icon: <LineChartOutlined />, label: '闭环覆盖' },
+    { type: 'divider' },
   ]
 
   const navKeys = menuItems
@@ -135,8 +159,6 @@ const App: React.FC = () => {
   const getSelectedKeys = () => {
     const path = location.pathname
     if (path === '/') return ['/']
-    // 创建扫描属于扫描动作，归属扫描任务
-    if (path.startsWith('/scan')) return ['/scan/list']
     const matched = navKeys
       .filter((key) => path === key || path.startsWith(`${key}/`))
       .sort((left, right) => right.length - left.length)[0]
@@ -167,7 +189,6 @@ const App: React.FC = () => {
             aria-label="返回态势总览"
             onClick={() => navigate('/')}
           >
-            <img className="skx-logo-mark" src="/favicon.ico" alt="Skryx" />
             <span>
               <span className="skx-wordmark">Skryx</span>
               <span className="skx-wordmark-sub">Security Platform</span>
@@ -179,7 +200,7 @@ const App: React.FC = () => {
           <button
             type="button"
             className="skx-create-btn"
-            onClick={() => navigate('/scan/create')}
+            onClick={() => navigate('/offense/campaigns/new')}
           >
             <PlusOutlined />
             <span>新建扫描</span>
@@ -202,18 +223,22 @@ const App: React.FC = () => {
 
           <button
             type="button"
-            className={`skx-sidebar-item${location.pathname.startsWith('/settings') ? ' is-active' : ''}`}
+            className={`skx-sidebar-icon${location.pathname.startsWith('/settings') ? ' is-active' : ''}`}
+            title="系统设置"
+            aria-label="系统设置"
             onClick={() => navigate('/settings')}
           >
             <SettingOutlined />
-            <span>系统设置</span>
           </button>
 
-          <Dropdown menu={{ items: userMenuItems }} placement="topLeft" trigger={['click']}>
-            <button type="button" className="skx-sidebar-item skx-sidebar-account" aria-label="登录管理">
+          <Dropdown menu={{ items: userMenuItems }} placement="topRight" trigger={['click']}>
+            <button
+              type="button"
+              className="skx-sidebar-icon skx-sidebar-account"
+              title={status?.username || '管理员'}
+              aria-label="账户菜单"
+            >
               <Avatar size={22} className="skx-avatar" icon={<UserOutlined />} />
-              <span>{status?.username || '管理员'}</span>
-              <DownOutlined className="skx-sidebar-caret" />
             </button>
           </Dropdown>
         </div>

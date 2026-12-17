@@ -4,12 +4,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,8 +39,32 @@ const (
 	defaultUsername      = "dso"
 	healthRetryTimes     = 3
 	healthRetryInterval  = 500 * time.Millisecond
-	startupTimeout       = 10 * time.Second
+	healthCacheTTL       = 2 * time.Second
 )
+
+// apiLauncher 是 sqlmapapi 的引导脚本：随机口令经 stdin 注入，进程命令行中不含任何凭据。
+// 脚本按 sqlmapapi.py main() 的初始化顺序完成补丁、交叉引用与路径设置后启动 REST server。
+const apiLauncher = `import logging
+import sys
+
+import sqlmapapi
+from lib.core.common import setPaths
+from lib.core.data import logger
+from lib.core.patch import dirtyPatches
+from lib.core.patch import resolveCrossReferences
+from lib.utils.api import server
+
+dirtyPatches()
+resolveCrossReferences()
+logger.setLevel(logging.DEBUG)
+setPaths(sqlmapapi.modulePath())
+
+password = sys.stdin.readline().strip()
+if not password:
+    sys.exit("missing sqlmapapi password on stdin")
+
+server(sys.argv[1], int(sys.argv[2]), username=sys.argv[3], password=password)
+`
 
 // Manager 管理 sqlmapapi 子进程
 type Manager struct {
@@ -53,18 +79,23 @@ type Manager struct {
 	sqlmapHomeDir string
 
 	cmd       *exec.Cmd
-	processMu sync.RWMutex
 	startTime time.Time
 
 	pythonExe string
 	pythonErr error
 
 	client *http.Client
-	mu     sync.Mutex
+
+	// mu 保护全部可变字段（cmd/username/password/startTime）与健康缓存。
+	// 健康探测在锁外执行，避免网络等待阻塞状态查询与启停操作。
+	mu       sync.Mutex
+	healthOK bool
+	healthAt time.Time
 }
 
-// NewManager 创建 manager 实例
-// sqlmapRoot 为 sqlmap 源码根目录（相对或绝对路径）
+// NewManager 创建 manager 实例。
+// sqlmapRoot 为 sqlmap 源码根目录（相对或绝对路径）。
+// 高危选项不提供全局放行开关，只能通过审批后的受控利用模块执行。
 func NewManager(sqlmapRoot string) *Manager {
 	m := &Manager{
 		sqlmapRoot: sqlmapRoot,
@@ -150,44 +181,46 @@ func (m *Manager) ensureSqlmapDirs() {
 	m.sqlmapHomeDir = projectDataRoot
 }
 
-// Start 启动 sqlmapapi 子进程
+// Start 启动 sqlmapapi 子进程。
+// 口令通过 stdin 注入后立即关闭，不写入命令行参数，也不落盘。
 func (m *Manager) Start() error {
 	if m.pythonErr != nil {
 		return fmt.Errorf("python interpreter unavailable: %w", m.pythonErr)
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	// 已运行则跳过
+	// 已运行则跳过；健康探测带缓存，避免重复回源。
 	if m.IsRunning() {
 		return nil
 	}
 
-	// 解析绝对路径
+	m.mu.Lock()
+	if m.cmd != nil {
+		// 进程存在但健康探测未通过（可能仍在启动），交由后续请求重试。
+		m.mu.Unlock()
+		return nil
+	}
+
 	absRoot, err := filepath.Abs(m.sqlmapRoot)
 	if err != nil {
+		m.mu.Unlock()
 		return fmt.Errorf("resolve sqlmap root: %w", err)
 	}
 	apiScript := filepath.Join(absRoot, "sqlmapapi.py")
 	if _, err := os.Stat(apiScript); os.IsNotExist(err) {
+		m.mu.Unlock()
 		return fmt.Errorf("sqlmapapi.py not found at %s", apiScript)
 	}
 
 	// 预创建 sqlmap 输出/历史目录（项目内路径，避免 %LOCALAPPDATA% 权限问题）
 	m.ensureSqlmapDirs()
 
-	// 生成新密码
-	m.password = m.generatePassword()
+	password := m.generatePassword()
+	m.password = password
+	host, port, username := m.host, m.port, m.username
 
-	cmd := exec.Command(m.pythonExe, apiScript,
-		"-s",
-		"-H", m.host,
-		"-p", fmt.Sprintf("%d", m.port),
-		"--username", m.username,
-		"--password", m.password,
-	)
+	cmd := exec.Command(m.pythonExe, "-c", apiLauncher, host, strconv.Itoa(port), username)
 	cmd.Dir = absRoot
+	cmd.Stdin = strings.NewReader(password + "\n")
 
 	// 构造子进程环境变量：继承父进程 + 覆盖 LOCALAPPDATA 指向项目内目录
 	// 这样 sqlmap 会使用 <projectDataRoot>/sqlmap/output 作为输出目录
@@ -201,32 +234,57 @@ func (m *Manager) Start() error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	// Windows 上需要设置 CREATE_NEW_PROCESS_GROUP 才能优雅 Ctrl+C
-	// 但因为我们用 Kill() 终止，所以此处不做特殊处理
-
 	if err := cmd.Start(); err != nil {
+		m.mu.Unlock()
 		return fmt.Errorf("start sqlmapapi subprocess: %w", err)
 	}
 
 	m.cmd = cmd
 	m.startTime = time.Now()
+	m.healthOK = false
+	m.healthAt = time.Time{}
+	m.mu.Unlock()
 
-	// 健康检查（重试）
+	// 由单一协程持有 Wait，负责进程回收与状态清理，避免重复 Wait 与僵尸进程。
+	go m.watchProcess(cmd)
+
 	if err := m.waitHealthy(); err != nil {
-		// 启动失败，清理子进程
 		_ = cmd.Process.Kill()
-		m.cmd = nil
+		m.mu.Lock()
+		if m.cmd == cmd {
+			m.cmd = nil
+		}
+		m.mu.Unlock()
 		return fmt.Errorf("sqlmapapi health check failed: %w", err)
 	}
 
 	return nil
 }
 
+// watchProcess 等待子进程退出并清理状态；Wait 仅在此处调用一次。
+func (m *Manager) watchProcess(cmd *exec.Cmd) {
+	err := cmd.Wait()
+	m.mu.Lock()
+	if m.cmd == cmd {
+		m.cmd = nil
+		m.healthOK = false
+		m.healthAt = time.Time{}
+	}
+	m.mu.Unlock()
+	if err != nil {
+		log.Printf("[SQLMap] sqlmapapi exited: %v\n", err)
+	}
+}
+
 // waitHealthy 启动后轮询 /version 直至可用或超时
 func (m *Manager) waitHealthy() error {
 	var lastErr error
 	for i := 0; i < healthRetryTimes*4; i++ { // 4*3=12 次尝试，每次 500ms，最长 6s
-		if m.isHealthy() {
+		if m.probeVersion() {
+			m.mu.Lock()
+			m.healthOK = true
+			m.healthAt = time.Now()
+			m.mu.Unlock()
 			return nil
 		}
 		lastErr = fmt.Errorf("sqlmapapi not responding at %s", m.BaseURL())
@@ -235,8 +293,26 @@ func (m *Manager) waitHealthy() error {
 	return lastErr
 }
 
-// isHealthy 探测 sqlmapapi /version 端点
+// isHealthy 返回带缓存的健康状态，避免每个转发请求都回源探测。
 func (m *Manager) isHealthy() bool {
+	m.mu.Lock()
+	if !m.healthAt.IsZero() && time.Since(m.healthAt) < healthCacheTTL {
+		ok := m.healthOK
+		m.mu.Unlock()
+		return ok
+	}
+	m.mu.Unlock()
+
+	ok := m.probeVersion()
+	m.mu.Lock()
+	m.healthOK = ok
+	m.healthAt = time.Now()
+	m.mu.Unlock()
+	return ok
+}
+
+// probeVersion 探测 sqlmapapi /version 端点。
+func (m *Manager) probeVersion() bool {
 	req, err := http.NewRequest(http.MethodGet, m.BaseURL()+"/version", nil)
 	if err != nil {
 		return false
@@ -247,69 +323,68 @@ func (m *Manager) isHealthy() bool {
 		return false
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4*1024))
 	return resp.StatusCode == http.StatusOK
 }
 
-// IsRunning 返回子进程存活状态
+// IsRunning 返回子进程存活状态；健康探测结果缓存 2 秒。
 func (m *Manager) IsRunning() bool {
-	m.processMu.RLock()
-	defer m.processMu.RUnlock()
-	if m.cmd == nil || m.cmd.Process == nil {
+	m.mu.Lock()
+	cmd := m.cmd
+	m.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
 		return false
 	}
-	// 通过 Process.Signal(Signal 0) 检测进程是否仍存活
-	// 跨平台做法：尝试 Signal(syscall.Signal(0)) 在 Windows 上不支持，改用 os.FindProcess + 状态判断
-	// 更简洁的做法：探测 sqlmapapi /version 端点
 	return m.isHealthy()
 }
 
-// Stop 优雅停止子进程
+// Stop 停止子进程并等待监控协程完成回收。
 func (m *Manager) Stop() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if m.cmd == nil || m.cmd.Process == nil {
+	cmd := m.cmd
+	m.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
 
-	// 先尝试 sqlmapapi 的 /scan/<id>/kill 不适用，直接 Kill 进程
-	pid := m.cmd.Process.Pid
-	if err := m.cmd.Process.Kill(); err != nil {
-		return fmt.Errorf("kill sqlmapapi process (pid=%d): %w", pid, err)
+	pid := cmd.Process.Pid
+	_ = cmd.Process.Kill()
+	if !m.waitProcessGone(cmd, 3*time.Second) {
+		return fmt.Errorf("sqlmapapi process (pid=%d) did not exit in time", pid)
 	}
-
-	// 等待进程退出，避免僵尸
-	done := make(chan error, 1)
-	go func() {
-		done <- m.cmd.Wait()
-	}()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		// 超时仍不退出，强制忽略
-	}
-
-	m.cmd = nil
 	return nil
 }
 
-// Restart 重启子进程
-func (m *Manager) Restart() error {
-	if err := m.Stop(); err != nil {
-		return err
+// waitProcessGone 等待监控协程完成 Wait 并从状态中移除进程。
+func (m *Manager) waitProcessGone(cmd *exec.Cmd, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		current := m.cmd
+		m.mu.Unlock()
+		if current != cmd {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return m.Start()
+	return false
 }
 
 // BaseURL 返回 sqlmapapi 的 base URL
 func (m *Manager) BaseURL() string {
-	return fmt.Sprintf("http://%s:%d", m.host, m.port)
+	m.mu.Lock()
+	host, port := m.host, m.port
+	m.mu.Unlock()
+	return fmt.Sprintf("http://%s:%d", host, port)
 }
 
 // attachAuth 给请求附加 BasicAuth
 func (m *Manager) attachAuth(req *http.Request) {
-	if m.username != "" && m.password != "" {
-		req.SetBasicAuth(m.username, m.password)
+	m.mu.Lock()
+	user, pass := m.username, m.password
+	m.mu.Unlock()
+	if user != "" && pass != "" {
+		req.SetBasicAuth(user, pass)
 	}
 }
 
@@ -327,19 +402,20 @@ type Status struct {
 
 // GetStatus 返回当前状态
 func (m *Manager) GetStatus() Status {
-	m.processMu.RLock()
-	defer m.processMu.RUnlock()
+	m.mu.Lock()
+	cmd := m.cmd
 	s := Status{
-		Running:    m.IsRunning(),
 		Host:       m.host,
 		Port:       m.port,
 		Python:     m.pythonExe,
 		StartedAt:  m.startTime,
 		SqlmapRoot: m.sqlmapRoot,
 	}
-	if m.cmd != nil && m.cmd.Process != nil {
-		s.PID = m.cmd.Process.Pid
+	m.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		s.PID = cmd.Process.Pid
 	}
+	s.Running = m.IsRunning()
 	if s.Running {
 		s.Version = m.fetchVersion()
 	}
@@ -374,5 +450,7 @@ func (m *Manager) fetchVersion() string {
 
 // Credentials 暴露给 proxy.go 使用
 func (m *Manager) Credentials() (string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.username, m.password
 }

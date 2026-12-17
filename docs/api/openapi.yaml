@@ -1,0 +1,1795 @@
+openapi: 3.1.0
+info:
+  title: Skryx API
+  version: 4.0.0
+  description: |
+    Skryx 攻防一体平台控制面 API。
+    管理台会话使用 HttpOnly Cookie；所有写操作要求同源或允许的 Origin。
+servers:
+  - url: http://127.0.0.1:8082
+security:
+  - cookieAuth: []
+paths:
+  /api/auth/status:
+    get:
+      summary: 查询初始化与会话状态
+      security: []
+      responses:
+        '200':
+          description: 状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  initialized: { type: boolean }
+                  authenticated: { type: boolean }
+                  username: { type: string }
+  /api/auth/setup:
+    post:
+      summary: 创建唯一管理员
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, minLength: 12 }
+      responses:
+        '200': { description: 已创建 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/auth/login:
+    post:
+      summary: 管理员登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '200': { description: 登录成功 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/assets:
+    get:
+      summary: 查询资产
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 资产列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Asset' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+    post:
+      summary: 创建资产
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, value, environment]
+              properties:
+                kind: { type: string, enum: [domain, ip, cidr, url] }
+                value: { type: string }
+                environment: { type: string, enum: [prod, staging, lab] }
+                tags:
+                  type: array
+                  items: { type: string }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/authorizations:
+    get:
+      summary: 查询授权
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, expired, revoked] }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 授权列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Authorization' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+    post:
+      summary: 创建授权
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asset_id, not_after, document_ref]
+              properties:
+                asset_id: { type: string, format: uuid }
+                scope:
+                  type: object
+                  properties:
+                    paths:
+                      type: array
+                      items: { type: string }
+                    exclude_paths:
+                      type: array
+                      items: { type: string }
+                    ports:
+                      type: array
+                      items: { type: integer, minimum: 1, maximum: 65535 }
+                allowed_cidrs:
+                  type: array
+                  items: { type: string }
+                not_before: { type: string, format: date-time }
+                not_after: { type: string, format: date-time }
+                document_ref: { type: string, maxLength: 256 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Authorization' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/authorizations/{authzID}/revoke:
+    post:
+      summary: 吊销授权
+      parameters:
+        - name: authzID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: 已吊销 }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 仅 active 授权可吊销 }
+  /api/findings/{findingID}/verify:
+    post:
+      summary: 触发一次非破坏性验证
+      description: |
+        按 finding 归一化类别选择验证器，验证证据按内容寻址存储。
+        当前覆盖 SQLi 布尔差分、反射型 XSS、SSRF/RCE 带外回连；其他类别返回 422。
+      parameters:
+        - name: findingID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 验证结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Verification' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 已有验证进行中或 finding 已关闭 }
+        '422': { description: 该漏洞类没有可用验证器 }
+        '503': { description: Kill Switch 已启用 }
+  /api/findings/{findingID}/verifications:
+    get:
+      summary: 查询验证历史
+      parameters:
+        - name: findingID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: 验证记录
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Verification' }
+  /api/findings/stats:
+    get:
+      summary: 查询发现聚合
+      description: 不传 task_id 时统计当前任务（与 /api/scan/results 默认口径一致）；分组计数覆盖全部发现，open 只排除误报与已修复。
+      parameters:
+        - name: task_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 聚合结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FindingsStats' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/findings/{findingID}:
+    get:
+      summary: 查询发现详情
+      parameters:
+        - name: findingID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 发现详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Vulnerability' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/approvals:
+    get:
+      summary: 查询审批
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, approved, consumed, expired, revoked] }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 审批列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Approval' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+    post:
+      summary: 创建一次性审批
+      description: 审批绑定执行范围哈希与限制，TTL 最长 30 分钟；nonce 只在服务端保存。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject_type, subject_id, action, capability, module]
+              properties:
+                subject_type: { type: string, enum: [finding] }
+                subject_id: { type: string, format: uuid }
+                action: { type: string, enum: [exploit, verify_s2, verify_s3] }
+                capability: { type: string, enum: [S2, S3] }
+                module: { type: string, maxLength: 128 }
+                params:
+                  type: object
+                  additionalProperties: true
+                limits:
+                  type: object
+                  description: 白名单键：max_requests、max_duration_seconds、max_rows、max_columns、max_upload_bytes、allowed_paths、allowed_commands
+                  additionalProperties: true
+                ttl_seconds: { type: integer, minimum: 1, maximum: 1800 }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Approval' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/approvals/{approvalID}/approve:
+    post:
+      summary: 确认审批
+      parameters:
+        - name: approvalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 已确认
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Approval' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 审批已过期或不可确认 }
+  /api/approvals/{approvalID}/revoke:
+    post:
+      summary: 撤销审批
+      parameters:
+        - name: approvalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: 已撤销 }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 审批已被使用或已失效 }
+  /api/evidence/{evidenceID}:
+    get:
+      summary: 查询证据元数据
+      parameters:
+        - name: evidenceID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 证据引用
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/EvidenceRef' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/evidence/{evidenceID}/content:
+    get:
+      summary: 受控下载证据正文
+      description: 需要管理员会话；下载写入审计，响应禁止缓存。
+      parameters:
+        - name: evidenceID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 证据正文
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 证据被 pinned 或完整性校验失败 }
+  /api/oast/interactions:
+    get:
+      summary: 游标分页查询 OAST 回调
+      parameters:
+        - name: token
+          in: query
+          schema: { type: string, pattern: '^[a-z0-9]{16,64}$' }
+        - name: finding_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+        - name: before
+          in: query
+          schema: { type: string, format: date-time }
+        - name: before_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 回调列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/OASTInteraction' }
+                  next:
+                    type: object
+                    nullable: true
+                    properties:
+                      before: { type: string, format: date-time }
+                      before_id: { type: string, format: uuid }
+  /api/replays:
+    get:
+      summary: 查询请求重放历史
+      parameters:
+        - name: authz_id
+          in: query
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 重放历史
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReplayRun' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+    post:
+      summary: 执行一次只读请求重放
+      description: |
+        仅允许 GET/HEAD/OPTIONS；目标必须落在有效授权范围内。
+        响应正文最多保留 256KB 并写入证据链；凭据类请求/响应头落库前脱敏。
+        网络失败同样返回 201 与记录，原因写入 error 字段。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [authz_id, method, url]
+              properties:
+                authz_id: { type: string, format: uuid }
+                method: { type: string, enum: [GET, HEAD, OPTIONS] }
+                url: { type: string, format: uri }
+                headers:
+                  type: object
+                  additionalProperties: { type: string }
+      responses:
+        '201':
+          description: 重放记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReplayRun' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: 目标未通过授权校验 }
+        '503': { description: Kill Switch 已启用 }
+  /api/replays/{replayID}:
+    get:
+      summary: 查询重放记录
+      parameters:
+        - name: replayID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 重放记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReplayRun' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/shield/sites:
+    get:
+      summary: 查询防护站点
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 站点列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ShieldSite' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+    post:
+      summary: 创建防护站点
+      description: 新域名默认未验证；未验证域名不会进入数据面路由。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ShieldSiteInput' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShieldSite' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { description: 域名已归属其他站点，或阻断模式缺少确认' }
+  /api/shield/sites/{siteID}:
+    get:
+      summary: 查询站点详情
+      parameters:
+        - name: siteID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 站点
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShieldSite' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      summary: 更新站点
+      description: 切换 block 模式需要 confirm_block=true 且至少一个域名已验证。
+      parameters:
+        - name: siteID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ShieldSiteInput' }
+      responses:
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShieldSite' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 域名冲突、阻断未确认或没有已验证域名 }
+    delete:
+      summary: 删除站点
+      parameters:
+        - name: siteID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: 已删除 }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/shield/sites/{siteID}/verify:
+    post:
+      summary: 验证域名归属
+      description: |
+        file 方式读取 http://<hostname>/.well-known/skryx-verification.txt；
+        dns 方式查询 _skryx-verification.<hostname> 的 TXT 记录，内容必须等于站点令牌。
+      parameters:
+        - name: siteID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hostname]
+              properties:
+                hostname: { type: string }
+                method: { type: string, enum: [file, dns] }
+      responses:
+        '200':
+          description: 验证结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShieldHostname' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: 域名归属验证失败 }
+  /api/shield/policies:
+    get:
+      summary: 查询防护策略
+      responses:
+        '200':
+          description: 策略列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ShieldPolicy' }
+    post:
+      summary: 创建防护策略
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ShieldPolicy' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ShieldPolicy' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/shield/events:
+    get:
+      summary: 游标查询防护事件
+      description: 按 (occurred_at, id) 倒序游标分页；通过事件按 1% 采样，命中与阻断事件全量保留。
+      parameters:
+        - name: site_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: action
+          in: query
+          schema: { type: string, enum: [pass, detected, blocked, rate_limited, error] }
+        - name: before
+          in: query
+          schema: { type: string, format: date-time }
+        - name: before_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: 事件列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ShieldEvent' }
+                  next:
+                    type: object
+                    nullable: true
+                    properties:
+                      before: { type: string, format: date-time }
+                      before_id: { type: string, format: uuid }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/shield/proposals:
+    get:
+      summary: 分页查询闭环提案
+      description: 提案把授权发现转换为防护规则；按状态与站点筛选，管理型分页返回 total。
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, compiled, observe, active, retired, rejected] }
+        - name: site_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: 提案列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/LoopProposal' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    post:
+      summary: 从发现生成规则提案
+      description: |
+        读取 finding 的 CWE/路径/参数，按 CRS 覆盖情况选择路径阈值收紧或参数级虚拟补丁；
+        生成后立即执行 Coraza 编译诊断，通过则进入 compiled，失败保留 draft 并返回诊断。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoopProposalInput' }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopProposal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: 该漏洞类暂无规则模板或编译未通过 }
+  /api/shield/proposals/{proposalID}:
+    get:
+      summary: 读取闭环提案
+      parameters:
+        - name: proposalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 提案详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopProposal' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/shield/proposals/{proposalID}/compile:
+    post:
+      summary: 重新执行编译诊断
+      description: 仅 draft/compiled 状态可编译；诊断失败时状态回退 draft，规则不会进入部署。
+      parameters:
+        - name: proposalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 编译通过
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopProposal' }
+        '409': { description: 当前状态不允许编译 }
+        '422': { description: 编译诊断未通过 }
+  /api/shield/proposals/{proposalID}/reject:
+    post:
+      summary: 驳回提案
+      parameters:
+        - name: proposalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: 已驳回
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopProposal' }
+        '409': { description: 已部署提案需先回滚 }
+  /api/shield/proposals/{proposalID}/deploy:
+    post:
+      summary: 部署提案到观测态
+      description: 仅 compiled 且诊断通过的提案可部署；数据面热加载后注入规则，observe 状态只记录命中不阻断。
+      parameters:
+        - name: proposalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 已部署
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopProposal' }
+        '409': { description: 状态不允许部署 }
+        '422': { description: 规则诊断未通过 }
+  /api/shield/proposals/{proposalID}/promote:
+    post:
+      summary: 晋级为阻断态
+      description: 要求当前规则版本连续两次回放通过；样本量不足或版本变化时回放结果作废。
+      parameters:
+        - name: proposalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 已晋级
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopProposal' }
+        '409': { description: 连续两次回放未通过 }
+  /api/shield/proposals/{proposalID}/retire:
+    post:
+      summary: 回滚已部署提案
+      parameters:
+        - name: proposalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 已回滚
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopProposal' }
+        '409': { description: 仅 observe/active 状态可回滚 }
+  /api/shield/proposals/{proposalID}/replay:
+    post:
+      summary: 执行回放验证
+      description: |
+        攻击样本来自样本库，缺失时从 finding 生成原始与变异请求；业务样本来自样本库，
+        不足时从近 7 天通过事件补充。回放请求只打 shield 数据面并启用仿真判定，不转发上游。
+        判定门槛：攻击阻断率 ≥ 95%，业务误阻断率 ≤ 0.1%，攻击样本 ≥ 100、业务样本 ≥ 500；
+        样本不足返回 inconclusive，不参与晋级。
+      parameters:
+        - name: proposalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirm_unsafe: { type: boolean, description: 是否包含需确认的高危样本 }
+      responses:
+        '200':
+          description: 回放结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopReplayRun' }
+        '409': { description: 当前状态不允许回放 }
+        '422': { description: 站点缺少已验证域名或回放目标未配置 }
+  /api/shield/proposals/{proposalID}/replays:
+    get:
+      summary: 查询提案回放历史
+      parameters:
+        - name: proposalID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: 回放列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/LoopReplayRun' }
+  /api/shield/replays/{replayID}:
+    get:
+      summary: 读取回放记录
+      parameters:
+        - name: replayID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 回放详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopReplayRun' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/shield/sites/{siteID}/replay-samples:
+    get:
+      summary: 查询站点回放样本计数
+      description: 用于判断样本量是否满足回放门槛；只返回计数，不返回样本正文。
+      parameters:
+        - name: siteID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: cwe
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 样本计数
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReplaySampleStats' }
+    post:
+      summary: 批量导入回放样本
+      description: 同站点、同类、同方法、同路径自动去重；Host 与回放令牌头忽略。
+      parameters:
+        - name: siteID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [samples]
+              properties:
+                samples:
+                  type: array
+                  maxItems: 2000
+                  items: { $ref: '#/components/schemas/ReplaySampleInput' }
+      responses:
+        '201':
+          description: 已导入
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  inserted: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/shield/sites/{siteID}/replay-samples/from-events:
+    post:
+      summary: 从通过事件补充业务样本
+      parameters:
+        - name: siteID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                limit: { type: integer, minimum: 1, maximum: 2000, default: 500 }
+      responses:
+        '201':
+          description: 已导入
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  inserted: { type: integer }
+  /api/shield/loop/stats:
+    get:
+      summary: 闭环覆盖率报表
+      description: |
+        防护覆盖率 = 已 active（连续两次回放通过）规则覆盖的漏洞类 / 内置知识库 Web 漏洞类；
+        验证覆盖率 = 内置验证器覆盖的漏洞类 / 知识库总数；有效率与误报率按窗口内全部回放样本加权。
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 365, default: 30 }
+      responses:
+        '200':
+          description: 覆盖率报表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoopClosureStats' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/findings/{findingID}/exploit:
+    post:
+      summary: 执行受控利用
+      description: |
+        必须提供已确认的一次性审批；服务端重算执行范围哈希并原子消费 nonce。
+        S2 开放 SQLMap 有界读取（指纹、库表枚举、限额 dump、指定路径读取）与原生 DSL
+        （module=native，params.dsl 为 YAML 固定步骤 request/extract/compare/oast_wait）。
+        S3 仅开放 sqlmap_os 只读命令：command 必须同时命中内置只读白名单与审批 limits.allowed_commands。
+        破坏性动作、exec/read_file/upload 步骤仍硬阻断，返回 422。
+      parameters:
+        - name: findingID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approval_id, module, capability, params]
+              properties:
+                approval_id: { type: string, format: uuid }
+                module: { type: string, enum: [sqlmap, sqlmap_os, native] }
+                capability: { type: string, enum: [S2, S3] }
+                params:
+                  type: object
+                  additionalProperties: true
+                  description: |
+                    native 模块必填 dsl；sqlmap 使用 action/db/table 等固定字段；
+                    sqlmap_os 使用 action=os_cmd 与 command。
+      responses:
+        '200':
+          description: 利用运行记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExploitRun' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 审批不可用、已使用或执行范围不一致 }
+        '422': { description: 模块不可用、动作被硬阻断或超出审批上限 }
+        '503': { description: Kill Switch 已启用 }
+  /api/findings/{findingID}/exploit-runs:
+    get:
+      summary: 查询利用历史
+      parameters:
+        - name: findingID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: 利用运行列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ExploitRun' }
+  /api/exploit-runs/{runID}:
+    get:
+      summary: 查询利用运行详情
+      parameters:
+        - name: runID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 利用运行
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExploitRun' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/stream:
+    get:
+      summary: 实时事件流（SSE）
+      description: |
+        数据库触发器 NOTIFY 变更事件经 SSE 下发，事件 id 单调递增；
+        客户端断线重连时携带 Last-Event-ID 续传，事件流不可用时由轮询兜底。
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: 事件流
+          content:
+            text/event-stream:
+              schema: { type: string }
+  /api/scan/start:
+    post:
+      summary: 创建扫描任务
+      description: 任务必须绑定 active 授权；出站流量强制经任务代理。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, authzId]
+              properties:
+                target: { type: string }
+                name: { type: string }
+                targetType: { type: string, enum: [web, api, host] }
+                authzId: { type: string, format: uuid }
+                templateSet: { type: string, enum: [official, custom, selected] }
+                templateKeys:
+                  type: array
+                  items: { type: string }
+                tags:
+                  type: array
+                  items: { type: string }
+                severities:
+                  type: array
+                  items: { type: string }
+                scope:
+                  type: array
+                  items: { type: string }
+                excludePaths:
+                  type: array
+                  items: { type: string }
+                concurrency: { type: integer }
+                maxDepth: { type: integer }
+                timeout: { type: integer }
+                headers: { type: string }
+                cookies: { type: string }
+                login: { $ref: '#/components/schemas/ScanLogin' }
+      responses:
+        '200':
+          description: 已入队
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  taskId: { type: string, format: uuid }
+                  status: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: 目标未通过授权校验 }
+        '429': { description: 队列已满 }
+        '503': { description: Kill Switch 已启用 }
+  /api/scan/tasks:
+    get:
+      summary: 查询任务
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ScanTask' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+  /api/scan/results:
+    get:
+      summary: 查询漏洞
+      parameters:
+        - name: task_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 漏洞列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Vulnerability' }
+                  total: { type: integer }
+  /api/system/metrics:
+    get:
+      summary: 控制面运行指标快照
+      description: 与 /metrics 的 Prometheus 文本同源，供控制台展示。
+      responses:
+        '200':
+          description: 指标快照
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemMetrics' }
+        '500': { description: 查询运行指标失败 }
+  /api/system/alerts:
+    get:
+      summary: 告警器状态
+      description: 返回当前触发中的告警、dead-man 配置与最近一次采集状态。
+      responses:
+        '200':
+          description: 告警状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemAlerts' }
+  /api/system/kill-switch:
+    get:
+      summary: 查询 Kill Switch
+      responses:
+        '200':
+          description: 当前状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+    post:
+      summary: 切换 Kill Switch
+      description: 启用时立即取消全部活动任务，并拒绝新建任务。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: 已切换
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  stopped: { type: integer }
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: skryx_session
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+  responses:
+    BadRequest:
+      description: 参数不合法
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: 未登录或会话过期
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+              description: 稳定错误码，供客户端分支处理，不随文案变化
+              examples: [invalid_request, unauthorized, forbidden, not_found, conflict, rate_limited, unprocessable_entity, internal_error, target_not_authorized, kill_switch_enabled, queue_full]
+            message:
+              type: string
+              description: 可直接展示的中文错误说明
+            request_id:
+              type: string
+              description: 与访问日志、审计日志共用的请求标识
+    Verification:
+      type: object
+      required: [id, finding_id, class, verifier, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        finding_id: { type: string, format: uuid }
+        authz_id: { type: string, format: uuid }
+        class: { type: string, enum: [sqli, xss, ssrf, rce] }
+        verifier: { type: string }
+        status: { type: string, enum: [pending, running, verified, failed, inconclusive] }
+        result:
+          type: object
+          additionalProperties: true
+        error: { type: string }
+        evidence_ref: { type: string, format: uuid }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    Approval:
+      type: object
+      required: [id, subject_type, subject_id, action, status, expires_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        subject_type: { type: string, enum: [finding] }
+        subject_id: { type: string, format: uuid }
+        action: { type: string, enum: [exploit, verify_s2, verify_s3] }
+        limits:
+          type: object
+          additionalProperties: true
+        approved_by: { type: string }
+        approved_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        used_at: { type: string, format: date-time }
+        status: { type: string, enum: [pending, approved, consumed, expired, revoked] }
+        created_at: { type: string, format: date-time }
+    EvidenceRef:
+      type: object
+      required: [id, blob_sha, owner_type, owner_id, pinned, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        blob_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: 证据正文的 SHA-256
+        owner_type: { type: string, enum: [finding, verification, exploit_run, report, flow, audit, replay] }
+        owner_id: { type: string, format: uuid }
+        retention_until: { type: string, format: date-time }
+        pinned: { type: boolean }
+        media_type: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+    OASTInteraction:
+      type: object
+      required: [id, token, protocol, received_at]
+      properties:
+        id: { type: string, format: uuid }
+        token: { type: string }
+        finding_id: { type: string, format: uuid }
+        protocol: { type: string, enum: [dns, http] }
+        remote_addr: { type: string }
+        query_name: { type: string }
+        method: { type: string }
+        path: { type: string }
+        user_agent: { type: string }
+        detail:
+          type: object
+          additionalProperties: true
+        occurred_at: { type: string, format: date-time }
+        received_at: { type: string, format: date-time }
+    ExploitRun:
+      type: object
+      required: [id, finding_id, capability, module, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        finding_id: { type: string, format: uuid }
+        authz_id: { type: string, format: uuid }
+        approval_id: { type: string, format: uuid }
+        capability: { type: string, enum: [S2, S3] }
+        module: { type: string }
+        status: { type: string, enum: [pending_approval, approved, running, succeeded, failed, aborted] }
+        params:
+          type: object
+          additionalProperties: true
+        limits:
+          type: object
+          additionalProperties: true
+        output_ref: { type: string, format: uuid }
+        error: { type: string }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    ReplayRun:
+      type: object
+      required: [id, authz_id, method, url, status_code, duration_ms, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        authz_id: { type: string, format: uuid }
+        method: { type: string, enum: [GET, HEAD, OPTIONS] }
+        url: { type: string }
+        request_headers:
+          type: object
+          additionalProperties: { type: string }
+          description: 实际发送的请求头，凭据类已脱敏
+        status_code: { type: integer }
+        response_headers:
+          type: object
+          additionalProperties: { type: string }
+          description: 响应头，Set-Cookie 等已脱敏
+        duration_ms: { type: integer }
+        evidence_ref: { type: string, format: uuid }
+        error: { type: string }
+        created_at: { type: string, format: date-time }
+    ShieldPolicy:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        paranoia_level: { type: integer, minimum: 1, maximum: 4 }
+        inbound_threshold: { type: integer }
+        outbound_threshold: { type: integer }
+        request_body_limit: { type: integer, format: int64 }
+        response_body_limit: { type: integer, format: int64 }
+        rate_limit_per_second: { type: integer }
+        response_check: { type: boolean }
+        rule_exclusions:
+          type: array
+          items: { type: string }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ShieldHostname:
+      type: object
+      required: [hostname, site_id]
+      properties:
+        hostname: { type: string }
+        site_id: { type: string, format: uuid }
+        verification_token: { type: string, description: 写入验证文件或 DNS TXT 的令牌 }
+        verified_at: { type: string, format: date-time }
+        last_checked_at: { type: string, format: date-time }
+        last_error: { type: string }
+        created_at: { type: string, format: date-time }
+    ShieldSite:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        upstream_url: { type: string }
+        tls_mode:
+          type: string
+          enum: [off, static, acme]
+          description: off 为明文；static 使用 shield_cert_dir 下 {域名}.crt/.key；acme 按需签发且仅限已验证域名
+        policy_id: { type: string, format: uuid }
+        mode: { type: string, enum: [observe, block] }
+        fail_mode: { type: string, enum: [open, closed] }
+        enabled: { type: boolean }
+        version: { type: integer }
+        hostnames:
+          type: array
+          items: { $ref: '#/components/schemas/ShieldHostname' }
+        policy: { $ref: '#/components/schemas/ShieldPolicy' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ShieldSiteInput:
+      type: object
+      properties:
+        name: { type: string }
+        upstream_url: { type: string }
+        tls_mode:
+          type: string
+          enum: [off, static, acme]
+          description: off 为明文；static 使用 shield_cert_dir 下 {域名}.crt/.key；acme 按需签发且仅限已验证域名
+        policy_id: { type: string, format: uuid }
+        mode: { type: string, enum: [observe, block] }
+        fail_mode: { type: string, enum: [open, closed] }
+        enabled: { type: boolean }
+        hostnames:
+          type: array
+          items: { type: string }
+        confirm_block: { type: boolean, description: 切换 block 模式必须显式确认 }
+    ShieldRuleHit:
+      type: object
+      required: [rule_id]
+      properties:
+        rule_id: { type: integer }
+        message: { type: string }
+        severity: { type: string }
+        data: { type: string }
+    ShieldEvent:
+      type: object
+      required: [id, site_id, method, path, action, occurred_at]
+      properties:
+        id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid }
+        request_id: { type: string }
+        client_ip: { type: string }
+        method: { type: string }
+        path: { type: string }
+        action: { type: string, enum: [pass, detected, blocked, rate_limited, error] }
+        inbound_score: { type: integer }
+        outbound_score: { type: integer }
+        rules:
+          type: array
+          items: { $ref: '#/components/schemas/ShieldRuleHit' }
+        cwe:
+          type: array
+          items: { type: string }
+        duration_ms: { type: integer }
+        request_bytes: { type: integer, format: int64 }
+        response_bytes: { type: integer, format: int64 }
+        sampled: { type: boolean }
+        sample_rate: { type: number }
+        detail:
+          type: object
+          additionalProperties: true
+        occurred_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    LoopProposalInput:
+      type: object
+      required: [finding_id, site_id]
+      properties:
+        finding_id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid }
+        title: { type: string, maxLength: 200 }
+    ProposalDiagnostic:
+      type: object
+      required: [line, code, message]
+      properties:
+        line: { type: integer }
+        code: { type: string }
+        message: { type: string }
+        suggestion: { type: string }
+    ProposalDiagnosis:
+      type: object
+      properties:
+        ok: { type: boolean }
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/ProposalDiagnostic' }
+        warnings:
+          type: array
+          items: { type: string }
+        checked_at: { type: string, format: date-time }
+    LoopProposal:
+      type: object
+      required: [id, finding_id, site_id, strategy, status, rule_id, rule_text]
+      properties:
+        id: { type: string, format: uuid }
+        finding_id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid }
+        policy_id: { type: string, format: uuid }
+        title: { type: string }
+        cwe: { type: string }
+        category: { type: string }
+        strategy: { type: string, enum: [crs_threshold, virtual_patch] }
+        status: { type: string, enum: [draft, compiled, observe, active, retired, rejected] }
+        rule_id: { type: integer, minimum: 990100, maximum: 990989 }
+        rule_text: { type: string }
+        diagnosis: { $ref: '#/components/schemas/ProposalDiagnosis' }
+        rule_diff: { type: string }
+        sample:
+          type: object
+          additionalProperties: true
+        version: { type: integer }
+        compiled_at: { type: string, format: date-time }
+        deployed_at: { type: string, format: date-time }
+        activated_at: { type: string, format: date-time }
+        retired_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    LoopReplayRun:
+      type: object
+      required: [id, proposal_id, status]
+      properties:
+        id: { type: string, format: uuid }
+        proposal_id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid }
+        proposal_version: { type: integer }
+        status: { type: string, enum: [running, passed, failed, inconclusive] }
+        attack_total: { type: integer }
+        attack_blocked: { type: integer }
+        business_total: { type: integer }
+        business_blocked: { type: integer }
+        block_rate: { type: number }
+        false_positive_rate: { type: number }
+        min_attack: { type: integer }
+        min_business: { type: integer }
+        threshold_block: { type: number }
+        threshold_fp: { type: number }
+        detail:
+          type: object
+          additionalProperties: true
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    ReplaySampleStats:
+      type: object
+      properties:
+        attack: { type: integer }
+        business: { type: integer }
+        min_attack: { type: integer }
+        min_business: { type: integer }
+    CoverageRate:
+      type: object
+      properties:
+        covered: { type: integer }
+        total: { type: integer }
+        rate: { type: number }
+    LoopCWEStat:
+      type: object
+      required: [cwe]
+      properties:
+        cwe: { type: string }
+        title: { type: string }
+        proposals: { type: integer }
+        active: { type: integer }
+        observe: { type: integer }
+        replays: { type: integer }
+        passed: { type: integer }
+        block_rate: { type: number }
+        false_positive_rate: { type: number }
+        covered: { type: boolean }
+        verifiable: { type: boolean }
+    SiteLoopSummary:
+      type: object
+      required: [site_id, site_name]
+      properties:
+        site_id: { type: string, format: uuid }
+        site_name: { type: string }
+        proposals: { type: integer }
+        active: { type: integer }
+        attack_samples: { type: integer }
+        business_samples: { type: integer }
+    LoopReplaySummary:
+      type: object
+      properties:
+        runs: { type: integer }
+        passed: { type: integer }
+        failed: { type: integer }
+        inconclusive: { type: integer }
+        attack_total: { type: integer }
+        attack_blocked: { type: integer }
+        business_total: { type: integer }
+        business_blocked: { type: integer }
+    LoopClosureStats:
+      type: object
+      required: [generated_at, days, protection, verification]
+      properties:
+        generated_at: { type: string, format: date-time }
+        days: { type: integer }
+        protection: { $ref: '#/components/schemas/CoverageRate' }
+        verification: { $ref: '#/components/schemas/CoverageRate' }
+        effective_rate: { type: number }
+        false_positive_rate: { type: number }
+        proposal_total: { type: integer }
+        proposals_by_status:
+          type: object
+          additionalProperties: { type: integer }
+        replay: { $ref: '#/components/schemas/LoopReplaySummary' }
+        by_cwe:
+          type: array
+          items: { $ref: '#/components/schemas/LoopCWEStat' }
+        by_site:
+          type: array
+          items: { $ref: '#/components/schemas/SiteLoopSummary' }
+    ReplaySampleInput:
+      type: object
+      required: [kind, method, path]
+      properties:
+        kind: { type: string, enum: [attack, business] }
+        method: { type: string, enum: [GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE] }
+        path: { type: string, maxLength: 2048, pattern: '^/' }
+        cwe: { type: string }
+        body: { type: string, maxLength: 65536 }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+    SystemMetrics:
+      type: object
+      properties:
+        running_tasks: { type: integer }
+        findings: { type: integer }
+        evidence_bytes: { type: integer, format: int64 }
+        oast_interactions: { type: integer }
+        queue_backlog: { type: integer }
+        pool_total: { type: integer }
+        pool_idle: { type: integer }
+        pool_acquired: { type: integer }
+        pool_empty_acquire: { type: integer, format: int64 }
+    SystemAlert:
+      type: object
+      required: [rule, status, summary]
+      properties:
+        rule: { type: string }
+        status: { type: string, enum: [firing, resolved] }
+        summary: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+        occurred_at: { type: string, format: date-time }
+    SystemAlerts:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        last_check: { type: string, format: date-time }
+        last_error: { type: string }
+        firing:
+          type: array
+          items: { $ref: '#/components/schemas/SystemAlert' }
+        shield_reachable: { type: boolean }
+        dead_man: { type: boolean }
+        queue_backlog_threshold: { type: integer }
+        evidence_quota_bytes: { type: integer, format: int64 }
+    Asset:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [domain, ip, cidr, url] }
+        value: { type: string }
+        normalized: { type: string }
+        environment: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        created_at: { type: string, format: date-time }
+    Authorization:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        asset_value: { type: string }
+        scope: { type: object, additionalProperties: true }
+        allowed_cidrs:
+          type: array
+          items: { type: string }
+        not_before: { type: string, format: date-time }
+        not_after: { type: string, format: date-time }
+        approved_by: { type: string }
+        document_ref: { type: string }
+        status: { type: string, enum: [active, expired, revoked] }
+        created_at: { type: string, format: date-time }
+    ScanTask:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        task_no: { type: integer }
+        name: { type: string }
+        target: { type: string }
+        target_type: { type: string }
+        authz_id: { type: string, format: uuid }
+        status: { type: string, enum: [pending, running, completed, stopped, failed] }
+        vuln_count: { type: integer }
+        login: { $ref: '#/components/schemas/ScanLogin' }
+        created_at: { type: string, format: date-time }
+    ScanLogin:
+      type: object
+      description: '登录流程；步骤共享 Cookie 会话，变量用 {{name}} 在后续步骤引用'
+      required: [steps]
+      properties:
+        success_status: { type: integer, minimum: 100, maximum: 599 }
+        success_contains: { type: string }
+        steps:
+          type: array
+          maxItems: 10
+          items: { $ref: '#/components/schemas/ScanLoginStep' }
+    ScanLoginStep:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, description: 以 / 开头的同源路径，或与目标同源的绝对 URL }
+        method: { type: string, enum: [GET, POST] }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+        body: { type: string, description: '仅 POST 允许，变量用 {{name}} 引用' }
+        extract:
+          type: array
+          items:
+            type: object
+            required: [name, regex]
+            properties:
+              name: { type: string }
+              regex: { type: string }
+    Vulnerability:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        task_id: { type: string, format: uuid }
+        authz_id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        source: { type: string, enum: [scan, manual, verify, import, legacy] }
+        type: { type: string }
+        category: { type: string }
+        severity: { type: string, enum: [critical, high, medium, low, info] }
+        url: { type: string }
+        method: { type: string }
+        parameter: { type: string }
+        payload: { type: string }
+        evidence: { type: string }
+        description: { type: string }
+        solution: { type: string }
+        reference:
+          type: array
+          items: { type: string }
+        cvss: { type: number }
+        cwe: { type: string }
+        cwe_id: { type: string }
+        confidence: { type: string }
+        status: { type: string, enum: [new, verifying, verified, exploitable, false_positive, fixed] }
+        verification_state: { type: string, enum: [none, pending, verified, failed] }
+        exploit_state: { type: string, enum: [none, approved, exploited, blocked] }
+        tags:
+          type: array
+          items: { type: string }
+        found_at: { type: string, format: date-time }
+    FindingCount:
+      type: object
+      required: [key, count]
+      properties:
+        key: { type: string }
+        count: { type: integer }
+    FindingsStats:
+      type: object
+      required: [total, open, type_count, by_severity, by_status, by_source, top_types, top_urls]
+      properties:
+        task_id: { type: string, format: uuid }
+        total: { type: integer }
+        open: { type: integer }
+        type_count: { type: integer }
+        by_severity:
+          type: object
+          additionalProperties: { type: integer }
+        by_status:
+          type: object
+          additionalProperties: { type: integer }
+        by_source:
+          type: object
+          additionalProperties: { type: integer }
+        top_types:
+          type: array
+          items: { $ref: '#/components/schemas/FindingCount' }
+        top_urls:
+          type: array
+          items: { $ref: '#/components/schemas/FindingCount' }

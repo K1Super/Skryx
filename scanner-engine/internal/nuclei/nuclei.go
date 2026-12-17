@@ -1,17 +1,18 @@
 package nuclei
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 
-	"go.uber.org/zap"
+	"skryx/scanner/internal/execproc"
 )
+
+// maxOutputLineBytes nuclei JSONL 单行上限。
+const maxOutputLineBytes = 8 << 20
 
 // Runner 调用官方 nuclei 二进制执行模板扫描。
 type Runner struct {
@@ -19,11 +20,10 @@ type Runner struct {
 	rateLimit   int
 	concurrency int
 	timeout     int
-	log         *zap.Logger
 }
 
-func NewRunner(bin string, rateLimit, concurrency, timeout int, log *zap.Logger) *Runner {
-	return &Runner{bin: bin, rateLimit: rateLimit, concurrency: concurrency, timeout: timeout, log: log}
+func NewRunner(bin string, rateLimit, concurrency, timeout int) *Runner {
+	return &Runner{bin: bin, rateLimit: rateLimit, concurrency: concurrency, timeout: timeout}
 }
 
 // Result nuclei 单条 JSONL 结果。
@@ -78,6 +78,7 @@ type RunOptions struct {
 	Concurrency   int
 	Timeout       int
 	Headers       map[string]string
+	Proxy         string
 }
 
 // Run 对一组目标执行模板扫描；多目标通过临时列表文件传入，避免命令行长度限制。
@@ -99,6 +100,9 @@ func (r *Runner) Run(ctx context.Context, targets []string, opts RunOptions) ([]
 		"-retries", "1",
 		"-rate-limit", strconv.Itoa(r.rateLimit),
 		"-c", strconv.Itoa(concurrency),
+	}
+	if strings.TrimSpace(opts.Proxy) != "" {
+		args = append(args, "-proxy", opts.Proxy)
 	}
 	if len(targets) == 1 {
 		args = append(args, "-u", targets[0])
@@ -145,56 +149,20 @@ func (r *Runner) Run(ctx context.Context, targets []string, opts RunOptions) ([]
 }
 
 func (r *Runner) exec(ctx context.Context, args []string) ([]Result, error) {
-	cmd := exec.CommandContext(ctx, r.bin, args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("启动 nuclei 失败: %w", err)
-	}
-
-	var errBuf strings.Builder
-	errDone := make(chan struct{})
-	go func() {
-		defer close(errDone)
-		scanner := bufio.NewScanner(stderr)
-		for scanner.Scan() {
-			if errBuf.Len() < 8192 {
-				errBuf.WriteString(scanner.Text())
-				errBuf.WriteString("\n")
-			}
-		}
-	}()
-
 	results := make([]Result, 0)
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		var item nucleiJSON
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
-			continue
-		}
-		results = append(results, toResult(item, line))
-	}
-
-	waitErr := cmd.Wait()
-	<-errDone
-
-	if waitErr != nil && ctx.Err() != nil {
-		return results, ctx.Err()
-	}
-	if waitErr != nil {
-		msg := strings.TrimSpace(errBuf.String())
-		if msg != "" {
-			return results, fmt.Errorf("nuclei 执行失败: %w: %s", waitErr, msg)
-		}
-		return results, fmt.Errorf("nuclei 执行失败: %w", waitErr)
+	_, err := execproc.Run(ctx,
+		execproc.Spec{Name: "nuclei", Path: r.bin, Args: args},
+		execproc.Options{MaxLineBytes: maxOutputLineBytes},
+		func(line []byte) (bool, error) {
+			var item nucleiJSON
+			if err := json.Unmarshal(line, &item); err != nil {
+				return false, nil
+			}
+			results = append(results, toResult(item, string(line)))
+			return false, nil
+		})
+	if err != nil {
+		return results, err
 	}
 	return results, nil
 }

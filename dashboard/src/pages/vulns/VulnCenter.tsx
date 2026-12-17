@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import TaskSelector from '../../components/TaskSelector'
 import PageActions from '../../components/PageActions'
 import { useTaskSelection } from '../../hooks/useTaskSelection'
-import { useScanResults } from '../../hooks/scanQueries'
+import { useScanResults, useFindingsStats } from '../../hooks/scanQueries'
 import VulnAnalyticsView from './VulnAnalyticsView'
 import VulnListView from './VulnListView'
 import VulnCompareView from './VulnCompareView'
@@ -19,11 +19,14 @@ const VulnCenter: React.FC = () => {
   const navigate = useNavigate()
 
   const resultsQuery = useScanResults(taskId, { refetchInterval: 10000 })
+  const statsQuery = useFindingsStats(taskId, { refetchInterval: 10000 })
   const vulns = resultsQuery.data?.data || []
+  const stats = statsQuery.data
   const loading = resultsQuery.isFetching && !resultsQuery.data
   const error = resultsQuery.error as Error | null
   const hasData = vulns.length > 0
-  const typeCount = new Set(vulns.map((item) => item.type || '未分类')).size
+  const typeCount = stats?.type_count ?? new Set(vulns.map((item) => item.type || '未分类')).size
+  const totalCount = stats?.total ?? vulns.length
 
   return (
     <div>
@@ -59,7 +62,7 @@ const VulnCenter: React.FC = () => {
             </div>
             {hasData && (
               <div className="skx-caption skx-num">
-                共 {vulns.length} 条 · {typeCount} 类
+                共 {totalCount} 条 · {typeCount} 类
               </div>
             )}
           </div>
@@ -71,12 +74,24 @@ const VulnCenter: React.FC = () => {
               </div>
             </Card>
           ) : hasData ? (
-            <VulnAnalyticsView vulns={vulns} />
+            stats ? (
+              <VulnAnalyticsView stats={stats} />
+            ) : statsQuery.error ? (
+              <Card>
+                <Empty description="聚合统计暂不可用，漏洞明细仍可正常查看" />
+              </Card>
+            ) : (
+              <Card>
+                <div style={{ textAlign: 'center', padding: 60 }}>
+                  <Spin size="large" tip="聚合统计加载中..." />
+                </div>
+              </Card>
+            )
           ) : (
             <Card>
               <Empty description={error ? '扫描结果暂不可用' : '暂无漏洞数据'}>
                 {!error && (
-                  <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/scan/create')}>
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/offense/campaigns/new')}>
                     创建扫描任务
                   </Button>
                 )}

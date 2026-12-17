@@ -289,3 +289,12 @@ uploads/
 .screenshots/
 skills-lock.json
 scanner-engine/certs/
+
+# Scanner runtime data (targets, dumps, reports, caches, local binaries)
+scanner-engine/.sqlmap-home/
+scanner-engine/reports/
+scanner-engine/.cache/
+scanner-engine/scanner.exe
+scanner-engine/data/
+# 备份包含数据库与证据正文，不得入库
+backups/

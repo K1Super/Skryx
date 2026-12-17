@@ -30,6 +30,15 @@ func (m *Manager) ProxyHandler() http.HandlerFunc {
 			return
 		}
 
+		// 危险选项默认拦截：option/set 是 os-shell、文件读写等能力的入口。
+		if err := ValidateProxyRequest(r); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]interface{}{
+				"success": false,
+				"message": err.Error(),
+			})
+			return
+		}
+
 		// 计算上游 URL
 		targetURL, err := url.Parse(m.BaseURL())
 		if err != nil {
@@ -51,6 +60,9 @@ func (m *Manager) ProxyHandler() http.HandlerFunc {
 					req.URL.Path = "/"
 				}
 			}
+			// 管理台会话凭据不得进入 Python 子进程链路
+			req.Header.Del("Cookie")
+			req.Header.Del("Authorization")
 			// 附加 BasicAuth
 			user, pass := m.Credentials()
 			if user != "" && pass != "" {
@@ -60,11 +72,11 @@ func (m *Manager) ProxyHandler() http.HandlerFunc {
 			req.Host = targetURL.Host
 		}
 
-		// 自定义响应错误处理
-		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		// 上游错误只返回固定文案，避免内部拓扑与错误细节外泄
+		proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
 			writeJSON(w, http.StatusBadGateway, map[string]interface{}{
 				"success": false,
-				"message": "sqlmapapi upstream error: " + err.Error(),
+				"message": "sqlmapapi 上游不可用",
 			})
 		}
 

@@ -60,7 +60,7 @@ export default function TaskList() {
 
   const stopMutation = useMutation({
     mutationFn: async (taskid: string) => {
-      await request.get(`/sqlmap/proxy/scan/${taskid}/stop`)
+      await request.post(`/sqlmap/tasks/${taskid}/stop`)
     },
     onSuccess: async (_, taskid) => {
       message.success(`任务 ${taskid.slice(0, 8)} 已停止`)
@@ -73,7 +73,7 @@ export default function TaskList() {
 
   const killMutation = useMutation({
     mutationFn: async (taskid: string) => {
-      await request.get(`/sqlmap/proxy/scan/${taskid}/kill`)
+      await request.post(`/sqlmap/tasks/${taskid}/kill`)
     },
     onSuccess: async (_, taskid) => {
       message.success(`任务 ${taskid.slice(0, 8)} 已强制终止`)
@@ -86,7 +86,7 @@ export default function TaskList() {
 
   const deleteMutation = useMutation({
     mutationFn: async (taskid: string) => {
-      await request.get(`/sqlmap/proxy/task/${taskid}/delete`)
+      await request.delete(`/sqlmap/tasks/${taskid}`)
     },
     onSuccess: async (_, taskid) => {
       message.success(`任务 ${taskid.slice(0, 8)} 已删除`)
@@ -155,7 +155,7 @@ export default function TaskList() {
             type="primary"
             size="small"
             icon={<EyeOutlined />}
-            onClick={() => navigate(`/sqlmap/tasks/${record.taskid}`)}
+            onClick={() => navigate(`/offense/exploit/${record.taskid}`)}
           >
             详情
           </Button>

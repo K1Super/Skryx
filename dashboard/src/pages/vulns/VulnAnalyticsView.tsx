@@ -1,7 +1,7 @@
 import React from 'react'
 import { Card, Col, Row } from 'antd'
 import ReactECharts from 'echarts-for-react'
-import type { ScanResultItem } from '../../hooks/scanQueries'
+import type { FindingsStats } from '../../hooks/scanQueries'
 import {
   palette,
   severityMeta,
@@ -12,47 +12,35 @@ import {
 } from '../../lib/design'
 
 interface VulnAnalyticsViewProps {
-  vulns: ScanResultItem[]
+  stats: FindingsStats
 }
 
 /**
  * 漏洞概览区：严重度构成、类型分布与受影响 URL 排名，
- * 由工作台统一渲染，不再作为独立视图。
+ * 数据来自 /findings/stats 聚合端点，与列表默认任务口径一致。
  */
-const VulnAnalyticsView: React.FC<VulnAnalyticsViewProps> = ({ vulns }) => {
-  const total = vulns.length
+const VulnAnalyticsView: React.FC<VulnAnalyticsViewProps> = ({ stats }) => {
+  const total = stats.total
 
   const severityData = [
-    { severity: '严重', key: 'critical', count: vulns.filter((v) => v.severity === 'critical').length, color: severityMeta.critical.color },
-    { severity: '高危', key: 'high', count: vulns.filter((v) => v.severity === 'high').length, color: severityMeta.high.color },
-    { severity: '中危', key: 'medium', count: vulns.filter((v) => v.severity === 'medium').length, color: severityMeta.medium.color },
-    { severity: '低危', key: 'low', count: vulns.filter((v) => v.severity === 'low').length, color: severityMeta.low.color },
-    { severity: '信息', key: 'info', count: vulns.filter((v) => v.severity === 'info').length, color: severityMeta.info.color },
+    { severity: '严重', key: 'critical', count: stats.by_severity.critical || 0, color: severityMeta.critical.color },
+    { severity: '高危', key: 'high', count: stats.by_severity.high || 0, color: severityMeta.high.color },
+    { severity: '中危', key: 'medium', count: stats.by_severity.medium || 0, color: severityMeta.medium.color },
+    { severity: '低危', key: 'low', count: stats.by_severity.low || 0, color: severityMeta.low.color },
+    { severity: '信息', key: 'info', count: stats.by_severity.info || 0, color: severityMeta.info.color },
   ]
 
-  const typeMap: Record<string, number> = {}
-  vulns.forEach((v) => {
-    const type = v.type || '未分类'
-    typeMap[type] = (typeMap[type] || 0) + 1
-  })
-  const sortedTypes = Object.entries(typeMap).sort((left, right) => right[1] - left[1])
-  const topTypes = sortedTypes.slice(0, 7)
-  const restCount = sortedTypes.slice(7).reduce((sum, [, count]) => sum + count, 0)
+  const topTypes = stats.top_types || []
+  const topCount = topTypes.reduce((sum, item) => sum + item.count, 0)
+  const restCount = Math.max(total - topCount, 0)
   const typeData = [
-    ...topTypes.map(([name, count]) => ({ name, count, itemStyle: undefined as { color: string } | undefined })),
+    ...topTypes.map((item) => ({ name: item.key, count: item.count, itemStyle: undefined as { color: string } | undefined })),
     ...(restCount > 0
       ? [{ name: '其他', count: restCount, itemStyle: { color: palette.label2 } }]
       : []),
   ]
 
-  const urlMap: Record<string, number> = {}
-  vulns.forEach((v) => {
-    const url = v.url || '未知'
-    urlMap[url] = (urlMap[url] || 0) + 1
-  })
-  const urlData = Object.entries(urlMap)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 10)
+  const urlData = (stats.top_urls || []).map((item) => [item.key, item.count] as const)
 
   const typePieOption = {
     ...chartBase,
@@ -112,7 +100,7 @@ const VulnAnalyticsView: React.FC<VulnAnalyticsViewProps> = ({ vulns }) => {
         <Col xs={24} lg={10}>
           <Card
             title="漏洞类型分布"
-            extra={<span className="skx-caption">{typeData.length} 类</span>}
+            extra={<span className="skx-caption">{stats.type_count} 类</span>}
           >
             <ReactECharts option={typePieOption} style={{ height: 340 }} />
           </Card>

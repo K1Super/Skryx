@@ -1,27 +1,26 @@
 package crawler
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 
-	"go.uber.org/zap"
+	"skryx/scanner/internal/execproc"
 )
+
+// maxOutputLineBytes katana JSONL 单行上限。
+const maxOutputLineBytes = 4 << 20
 
 // Crawler 调用官方 katana 二进制进行 URL 发现。
 type Crawler struct {
 	bin       string
 	userAgent string
 	timeout   int
-	log       *zap.Logger
 }
 
-func New(bin, userAgent string, timeout int, log *zap.Logger) *Crawler {
-	return &Crawler{bin: bin, userAgent: userAgent, timeout: timeout, log: log}
+func New(bin, userAgent string, timeout int) *Crawler {
+	return &Crawler{bin: bin, userAgent: userAgent, timeout: timeout}
 }
 
 type katanaItem struct {
@@ -33,7 +32,8 @@ type katanaItem struct {
 }
 
 // Start 运行 katana 并返回去重后的 URL 列表；concurrency 小于 1 时使用内置默认值。
-func (c *Crawler) Start(ctx context.Context, target string, maxDepth, maxPages, timeout, concurrency int, headers map[string]string) ([]string, error) {
+// 达到 maxPages 后由 execproc 终止子进程并回收管道，避免阻塞后续任务。
+func (c *Crawler) Start(ctx context.Context, target string, maxDepth, maxPages, timeout, concurrency int, headers map[string]string, proxy string) ([]string, error) {
 	if timeout <= 0 {
 		timeout = c.timeout
 	}
@@ -52,53 +52,41 @@ func (c *Crawler) Start(ctx context.Context, target string, maxDepth, maxPages, 
 	if c.userAgent != "" {
 		args = append(args, "-H", "User-Agent: "+c.userAgent)
 	}
+	if strings.TrimSpace(proxy) != "" {
+		args = append(args, "-proxy", proxy)
+	}
 	for k, v := range headers {
 		args = append(args, "-H", k+": "+v)
 	}
 
-	cmd := exec.CommandContext(ctx, c.bin, args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("启动 katana 失败: %w", err)
-	}
-
 	seen := make(map[string]struct{})
 	urls := make([]string, 0, maxPages)
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
-	for scanner.Scan() {
-		if len(urls) >= maxPages {
-			break
-		}
-		var item katanaItem
-		if err := json.Unmarshal(scanner.Bytes(), &item); err != nil {
-			continue
-		}
-		endpoint := item.Request.Endpoint
-		if endpoint == "" {
-			endpoint = item.Endpoint
-		}
-		endpoint = strings.TrimSpace(endpoint)
-		if endpoint == "" {
-			continue
-		}
-		if _, ok := seen[endpoint]; ok {
-			continue
-		}
-		seen[endpoint] = struct{}{}
-		urls = append(urls, endpoint)
-	}
-
-	waitErr := cmd.Wait()
-	if waitErr != nil && ctx.Err() != nil {
-		return urls, ctx.Err()
-	}
-	if waitErr != nil {
-		return urls, fmt.Errorf("katana 执行失败: %w", waitErr)
+	_, err := execproc.Run(ctx,
+		execproc.Spec{Name: "katana", Path: c.bin, Args: args},
+		execproc.Options{MaxLineBytes: maxOutputLineBytes},
+		func(line []byte) (bool, error) {
+			var item katanaItem
+			if err := json.Unmarshal(line, &item); err != nil {
+				return false, nil
+			}
+			endpoint := item.Request.Endpoint
+			if endpoint == "" {
+				endpoint = item.Endpoint
+			}
+			endpoint = strings.TrimSpace(endpoint)
+			if endpoint == "" {
+				return false, nil
+			}
+			if _, ok := seen[endpoint]; ok {
+				return false, nil
+			}
+			seen[endpoint] = struct{}{}
+			urls = append(urls, endpoint)
+			return len(urls) >= maxPages, nil
+		})
+	if err != nil {
+		return urls, err
 	}
 	return urls, nil
 }

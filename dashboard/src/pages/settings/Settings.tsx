@@ -4,6 +4,7 @@ import { CheckCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useQuery } from '@tanstack/react-query'
 import request from '../../utils/request'
 import { useScanStatus, type ScanStatus } from '../../hooks/scanQueries'
+import ObservabilityPanel from '../../components/ObservabilityPanel'
 import { palette } from '../../lib/design'
 
 const { Text } = Typography
@@ -81,6 +82,8 @@ const Settings: React.FC = () => {
               </div>
             )}
           </Card>
+
+          <ObservabilityPanel />
 
           <Card
             title="运行配置"

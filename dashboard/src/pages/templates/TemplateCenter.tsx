@@ -69,7 +69,7 @@ const TemplateCenter: React.FC = () => {
       return
     }
     const encoded = keys.map((key) => encodeURIComponent(String(key))).join(',')
-    navigate(`/scan/create?template_keys=${encoded}`)
+    navigate(`/offense/campaigns/new?template_keys=${encoded}`)
   }
 
   const columns = [

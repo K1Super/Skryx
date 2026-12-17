@@ -129,6 +129,38 @@ func TestSessionCookieFlags(t *testing.T) {
 	}
 }
 
+func TestHostGuardRejectsEmptyHost(t *testing.T) {
+	manager := newGuardManager()
+	handler := manager.hostGuard(okHandler())
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8082/api/scan/tasks", nil)
+	req.Host = ""
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("empty host status = %d, want 403", recorder.Code)
+	}
+}
+
+func TestForwardedProtoOnlyFromTrustedProxy(t *testing.T) {
+	manager := newGuardManager()
+	manager.trustedProxies = buildTrustedProxies([]string{"127.0.0.1", "10.0.0.0/8"})
+
+	trusted := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8082/", nil)
+	trusted.RemoteAddr = "127.0.0.1:50000"
+	trusted.Header.Set("X-Forwarded-Proto", "https")
+	if !manager.isHTTPS(trusted) {
+		t.Fatal("trusted proxy X-Forwarded-Proto should be honored")
+	}
+
+	untrusted := httptest.NewRequest(http.MethodGet, "http://192.0.2.10:8082/", nil)
+	untrusted.RemoteAddr = "192.0.2.10:50000"
+	untrusted.Header.Set("X-Forwarded-Proto", "https")
+	if manager.isHTTPS(untrusted) {
+		t.Fatal("untrusted proxy X-Forwarded-Proto must be ignored")
+	}
+}
+
 func TestIsLoopbackHost(t *testing.T) {
 	loopback := []string{"127.0.0.1", "localhost", "::1", "[::1]", "127.0.0.2"}
 	for _, host := range loopback {

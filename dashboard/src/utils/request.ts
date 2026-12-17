@@ -41,10 +41,22 @@ request.interceptors.response.use(
   }
 )
 
-/** 提取后端统一错误结构中的可展示文案 */
+/** 后端统一错误信封中的错误体 */
+interface ApiErrorEnvelope {
+  error?: string | { code?: string; message?: string; request_id?: string }
+}
+
+/**
+ * 提取后端统一错误结构中的可展示文案。
+ * 同时接受 axios 错误与 fetch 解析后的原始响应体，兼容旧的字符串错误结构。
+ */
 export const extractErrorMessage = (error: unknown, fallback: string): string => {
-  const detail = (error as { response?: { data?: { error?: string } } })?.response?.data?.error
-  return detail || fallback
+  const payload = (error as { response?: { data?: ApiErrorEnvelope } })?.response?.data
+    ?? (error as ApiErrorEnvelope)
+  const detail = payload?.error
+  if (typeof detail === 'string') return detail || fallback
+  if (detail && typeof detail === 'object') return detail.message || fallback
+  return fallback
 }
 
 export default request

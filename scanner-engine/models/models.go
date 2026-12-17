@@ -14,22 +14,24 @@ type ScanTask struct {
 	ID           string            `json:"id"`
 	TaskNo       int64             `json:"task_no"`
 	Name         string            `json:"name"`
-	Target       string            `json:"target"`        // 目标URL或IP
-	TargetType   string            `json:"target_type"`   // web, api, host
-	Scope        []string          `json:"scope"`         // 扫描范围
-	ExcludePaths []string          `json:"exclude_paths"` // 排除路径
-	Cookies      []Cookie          `json:"cookies"`       // 登录Cookie
-	Headers      map[string]string `json:"headers"`       // 自定义请求头
-	Concurrency  int               `json:"concurrency"`   // 并发数
-	MaxDepth     int               `json:"max_depth"`     // 最大深度
-	Timeout      int               `json:"timeout"`       // 超时时间(秒)
-	Status       string            `json:"status"`        // pending, running, completed, failed, stopped
-	MaxSeverity  string            `json:"max_severity"`  // 该任务命中的最高危等级
+	Target       string            `json:"target"`             // 目标URL或IP
+	TargetType   string            `json:"target_type"`        // web, api, host
+	Scope        []string          `json:"scope"`              // 扫描范围
+	ExcludePaths []string          `json:"exclude_paths"`      // 排除路径
+	Cookies      []Cookie          `json:"cookies"`            // 登录Cookie
+	Headers      map[string]string `json:"headers"`            // 自定义请求头
+	Concurrency  int               `json:"concurrency"`        // 并发数
+	MaxDepth     int               `json:"max_depth"`          // 最大深度
+	Timeout      int               `json:"timeout"`            // 超时时间(秒)
+	Status       string            `json:"status"`             // pending, running, completed, failed, stopped
+	MaxSeverity  string            `json:"max_severity"`       // 该任务命中的最高危等级
+	AuthzID      string            `json:"authz_id,omitempty"` // 绑定的授权记录
 	TemplateSet  string            `json:"template_set,omitempty"`
 	TemplateKeys []string          `json:"template_keys,omitempty"`
 	Tags         []string          `json:"tags,omitempty"`
 	Severities   []string          `json:"severities,omitempty"`
-	JobID        int64             `json:"-"` // River 任务 ID
+	Login        *ScanLogin        `json:"login,omitempty"` // 登录流程快照，正文与敏感头已脱敏
+	JobID        int64             `json:"-"`               // River 任务 ID
 	CreatedBy    string            `json:"created_by"`
 	CreatedAt    time.Time         `json:"created_at"`
 	StartedAt    time.Time         `json:"started_at,omitempty"`
@@ -57,29 +59,81 @@ type TaskStatistics struct {
 
 // Vulnerability 漏洞信息
 type Vulnerability struct {
-	ID              string                 `json:"id"`
-	TaskID          string                 `json:"task_id"`
-	Type            string                 `json:"type"`     // 漏洞类型名称
-	Category        string                 `json:"category"` // 分类: injection, xss, access_control, etc.
-	Severity        string                 `json:"severity"` // critical, high, medium, low, info
-	URL             string                 `json:"url"`
-	Method          string                 `json:"method"`
-	Parameter       string                 `json:"parameter"`   // 漏洞参数名
-	Payload         string                 `json:"payload"`     // 成功利用的Payload
-	Evidence        string                 `json:"evidence"`    // 漏洞证据（响应中的关键内容）
-	Description     string                 `json:"description"` // 漏洞描述
-	Solution        string                 `json:"solution"`    // 修复建议
-	Reference       []string               `json:"reference"`   // 参考链接
-	CVSS            float64                `json:"cvss"`        // CVSS评分
-	CWE             string                 `json:"cwe"`         // CWE编号
-	Confidence      string                 `json:"confidence"`  // high: 模板提取到证据；medium: 仅匹配命中
-	Status          string                 `json:"status"`      // unverified, confirmed, false_positive, fixed
-	FoundAt         time.Time              `json:"found_at"`
-	StatusUpdatedAt time.Time              `json:"status_updated_at,omitempty"`
-	VerifiedAt      time.Time              `json:"verified_at,omitempty"`
-	FixedAt         time.Time              `json:"fixed_at,omitempty"`
-	Tags            []string               `json:"tags"` // 标签: owasp-top10, cwe-89, etc.
-	Metadata        map[string]interface{} `json:"metadata,omitempty"`
+	ID                string                 `json:"id"`
+	TaskID            string                 `json:"task_id"`
+	AuthzID           string                 `json:"authz_id,omitempty"`
+	AssetID           string                 `json:"asset_id,omitempty"`
+	Source            string                 `json:"source,omitempty"` // scan / manual / verify / import / legacy
+	Type              string                 `json:"type"`             // 漏洞类型名称
+	Category          string                 `json:"category"`         // 分类: injection, xss, access_control, etc.
+	Severity          string                 `json:"severity"`         // critical, high, medium, low, info
+	URL               string                 `json:"url"`
+	Method            string                 `json:"method"`
+	Parameter         string                 `json:"parameter"`   // 漏洞参数名
+	Payload           string                 `json:"payload"`     // 成功利用的Payload
+	Evidence          string                 `json:"evidence"`    // 漏洞证据（响应中的关键内容）
+	Description       string                 `json:"description"` // 漏洞描述
+	Solution          string                 `json:"solution"`    // 修复建议
+	Reference         []string               `json:"reference"`   // 参考链接
+	CVSS              float64                `json:"cvss"`        // CVSS评分
+	CWE               string                 `json:"cwe"`         // CWE编号
+	CWEID             string                 `json:"cwe_id,omitempty"`
+	Confidence        string                 `json:"confidence"`                   // high: 模板提取到证据；medium: 仅匹配命中
+	Status            string                 `json:"status"`                       // new, verifying, verified, exploitable, false_positive, fixed
+	VerificationState string                 `json:"verification_state,omitempty"` // none / pending / verified / failed
+	ExploitState      string                 `json:"exploit_state,omitempty"`      // none / approved / exploited / blocked
+	DedupeKey         string                 `json:"dedupe_key,omitempty"`
+	FoundAt           time.Time              `json:"found_at"`
+	FirstSeen         time.Time              `json:"first_seen,omitempty"`
+	LastSeen          time.Time              `json:"last_seen,omitempty"`
+	StatusUpdatedAt   time.Time              `json:"status_updated_at,omitempty"`
+	VerifiedAt        time.Time              `json:"verified_at,omitempty"`
+	FixedAt           time.Time              `json:"fixed_at,omitempty"`
+	Tags              []string               `json:"tags"` // 标签: owasp-top10, cwe-89, etc.
+	Metadata          map[string]interface{} `json:"metadata,omitempty"`
+}
+
+// Asset 授权资产。
+type Asset struct {
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"` // domain / ip / cidr / url
+	Value       string    `json:"value"`
+	Normalized  string    `json:"normalized"`
+	Environment string    `json:"environment"`
+	Tags        []string  `json:"tags,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// Authorization 资产授权，攻击任务必须绑定 active 授权。
+type Authorization struct {
+	ID           string                 `json:"id"`
+	AssetID      string                 `json:"asset_id"`
+	AssetValue   string                 `json:"asset_value,omitempty"`
+	Scope        map[string]interface{} `json:"scope"`
+	AllowedCIDRs []string               `json:"allowed_cidrs,omitempty"`
+	NotBefore    time.Time              `json:"not_before"`
+	NotAfter     time.Time              `json:"not_after"`
+	ApprovedBy   string                 `json:"approved_by"`
+	DocumentRef  string                 `json:"document_ref"`
+	Status       string                 `json:"status"` // active / expired / revoked
+	CreatedAt    time.Time              `json:"created_at"`
+}
+
+// Approval 一次性高危动作确认。
+type Approval struct {
+	ID          string                 `json:"id"`
+	SubjectType string                 `json:"subject_type"`
+	SubjectID   string                 `json:"subject_id"`
+	Action      string                 `json:"action"`
+	ScopeHash   []byte                 `json:"-"`
+	Limits      map[string]interface{} `json:"limits"`
+	ApprovedBy  string                 `json:"approved_by"`
+	ApprovedAt  time.Time              `json:"approved_at,omitempty"`
+	ExpiresAt   time.Time              `json:"expires_at"`
+	Nonce       string                 `json:"-"`
+	UsedAt      time.Time              `json:"used_at,omitempty"`
+	Status      string                 `json:"status"`
+	CreatedAt   time.Time              `json:"created_at"`
 }
 
 // ProxyFlow 被动代理捕获的单次请求/响应流量。

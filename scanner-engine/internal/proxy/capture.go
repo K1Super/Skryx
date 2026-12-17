@@ -17,6 +17,11 @@ import (
 const (
 	responsePreviewLimit = 64 * 1024
 	requestPreviewLimit  = 16 * 1024
+
+	// pendingTTL 限制未完成草稿的存活时间，避免上游错误或客户端断连造成内存泄漏。
+	pendingTTL       = 5 * time.Minute
+	pendingSweepGap  = time.Minute
+	pendingHardLimit = 2048
 )
 
 // FlowSink 接收已完成的代理流量，由调用方决定持久化方式。
@@ -28,8 +33,9 @@ type flowTracker struct {
 	log           *zap.Logger
 	recordConnect bool
 
-	mu      sync.Mutex
-	pending map[*http.Request]*flowDraft
+	mu        sync.Mutex
+	pending   map[*http.Request]*flowDraft
+	lastSweep time.Time
 }
 
 type flowDraft struct {
@@ -100,7 +106,17 @@ func (t *flowTracker) ModifyRequest(req *http.Request) error {
 }
 
 func (t *flowTracker) track(req *http.Request, draft *flowDraft) {
+	now := time.Now()
 	t.mu.Lock()
+	// 上游错误、超时或客户端断连时 ModifyResponse 不会执行，这里按 TTL 回收残留草稿。
+	if now.Sub(t.lastSweep) > pendingSweepGap || len(t.pending) > pendingHardLimit {
+		for key, item := range t.pending {
+			if now.Sub(item.started) > pendingTTL {
+				delete(t.pending, key)
+			}
+		}
+		t.lastSweep = now
+	}
 	t.pending[req] = draft
 	t.mu.Unlock()
 }
@@ -230,12 +246,26 @@ type restoredBody struct {
 	io.Closer
 }
 
+// sensitiveHeaders 在入库前脱敏，避免代理流量表成为凭据仓库。
+var sensitiveHeaders = map[string]struct{}{
+	"authorization":       {},
+	"proxy-authorization": {},
+	"cookie":              {},
+	"set-cookie":          {},
+	"x-api-key":           {},
+	"x-auth-token":        {},
+}
+
 func flattenHeaders(headers http.Header) map[string]string {
 	if len(headers) == 0 {
 		return nil
 	}
 	flat := make(map[string]string, len(headers))
 	for key, values := range headers {
+		if _, sensitive := sensitiveHeaders[strings.ToLower(key)]; sensitive {
+			flat[key] = "[REDACTED]"
+			continue
+		}
 		flat[key] = strings.Join(values, ", ")
 	}
 	return flat

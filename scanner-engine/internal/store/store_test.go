@@ -19,12 +19,15 @@ import (
 )
 
 // newTestDSN 创建隔离测试数据库并返回其连接串，测试结束后删除该数据库。
-// 未设置 SKX_TEST_PG_ADMIN_DSN 时自动跳过，避免触碰真实业务库。
+// 未设置 SKX_TEST_PG_DSN 时自动跳过，避免触碰真实业务库。
 func newTestDSN(t *testing.T) string {
 	t.Helper()
-	adminDSN := os.Getenv("SKX_TEST_PG_ADMIN_DSN")
+	adminDSN := os.Getenv("SKX_TEST_PG_DSN")
 	if adminDSN == "" {
-		t.Skip("SKX_TEST_PG_ADMIN_DSN not set; skipping PostgreSQL integration tests")
+		adminDSN = os.Getenv("SKX_TEST_PG_ADMIN_DSN")
+	}
+	if adminDSN == "" {
+		t.Skip("SKX_TEST_PG_DSN not set; skipping PostgreSQL integration tests")
 	}
 
 	ctx := context.Background()
@@ -62,7 +65,10 @@ func newTestDSN(t *testing.T) string {
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	dsn := newTestDSN(t)
-	st, err := store.New(context.Background(), dsn)
+	if err := store.Migrate(context.Background(), dsn); err != nil {
+		t.Fatalf("migrate test store: %v", err)
+	}
+	st, err := store.Open(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
@@ -123,9 +129,12 @@ func TestSchemaMigrationFromLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st, err := store.New(ctx, dsn)
-	if err != nil {
+	if err := store.Migrate(ctx, dsn); err != nil {
 		t.Fatalf("migrate legacy store: %v", err)
+	}
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open migrated store: %v", err)
 	}
 	defer st.Close()
 
@@ -140,7 +149,7 @@ func TestSchemaMigrationFromLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 1 || results[0].Status != "unverified" || results[0].Confidence != "medium" {
+	if len(results) != 1 || results[0].Status != "new" || results[0].Confidence != "medium" {
 		t.Fatalf("legacy result not normalized: %#v", results)
 	}
 }
@@ -164,7 +173,15 @@ func TestTaskLifecycle(t *testing.T) {
 		TemplateKeys: []string{"official:CVE-2026-1001"},
 		Tags:         []string{"cve"},
 		Severities:   []string{"high"},
-		CreatedAt:    time.Now(),
+		Login: &models.ScanLogin{
+			SuccessStatus: 200,
+			Steps: []models.ScanLoginStep{{
+				URL: "/login", Method: "POST", Body: "username=admin&password=secret",
+				Headers: map[string]string{"Authorization": "Bearer secret", "X-Trace": "ok"},
+				Extract: []models.ScanLoginExtract{{Name: "csrf", Regex: `token=([a-z]+)`}},
+			}},
+		},
+		CreatedAt: time.Now(),
 	}
 	if err := st.CreateTask(ctx, task); err != nil {
 		t.Fatal(err)
@@ -196,6 +213,14 @@ func TestTaskLifecycle(t *testing.T) {
 	if got.TemplateSet != "selected" || len(got.TemplateKeys) != 1 || len(got.Tags) != 1 || len(got.Severities) != 1 {
 		t.Fatalf("task template snapshot = %#v", got)
 	}
+	if got.Login == nil || len(got.Login.Steps) != 1 || got.Login.SuccessStatus != 200 {
+		t.Fatalf("task login snapshot = %#v", got.Login)
+	}
+	step := got.Login.Steps[0]
+	if step.URL != "/login" || step.Body != "***" || step.Headers["Authorization"] != "***" ||
+		step.Headers["X-Trace"] != "ok" || len(step.Extract) != 1 {
+		t.Fatalf("login step not sanitized: %#v", step)
+	}
 
 	list, total, err := st.ListTasks(ctx, "", 10, 0)
 	if err != nil || total != 1 || len(list) != 1 {
@@ -222,7 +247,7 @@ func TestResultsPersistence(t *testing.T) {
 		Severity: "critical", URL: "http://target/api/login", Method: "POST",
 		Evidence: "SQL syntax error", Description: "desc", Solution: "fix",
 		Reference: []string{"https://example.com"}, CVSS: 9.8, CWE: "CWE-89",
-		Confidence: "high", Status: "confirmed", Tags: []string{"sqli"}, FoundAt: time.Now(),
+		Confidence: "high", Status: "verified", Tags: []string{"sqli"}, FoundAt: time.Now(),
 	}
 	if err := st.InsertResults(ctx, []*models.Vulnerability{vuln}); err != nil {
 		t.Fatal(err)
@@ -251,7 +276,7 @@ func TestResultsPersistence(t *testing.T) {
 	open := &models.Vulnerability{
 		ID: uuid.NewString(), TaskID: task.ID, Type: "开放重定向", Category: "redirect",
 		Severity: "high", URL: "http://target/api/redirect", Method: "GET",
-		Confidence: "medium", Status: "unverified", FoundAt: time.Now(),
+		Confidence: "medium", Status: "new", FoundAt: time.Now(),
 	}
 	if err := st.InsertResults(ctx, []*models.Vulnerability{open}); err != nil {
 		t.Fatal(err)
@@ -264,6 +289,80 @@ func TestResultsPersistence(t *testing.T) {
 	if summary.TotalTasks != 1 || summary.TotalFindings != 2 || summary.OpenFindings != 1 ||
 		summary.CriticalCount != 0 || summary.HighCount != 1 {
 		t.Fatalf("summary = %#v", summary)
+	}
+}
+
+func TestAssetAuthorizationPersistence(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	asset := &models.Asset{
+		ID: uuid.NewString(), Kind: "domain", Value: "example.com", Normalized: "example.com",
+		Environment: "lab", Tags: []string{"lab"}, CreatedAt: now,
+	}
+	if err := st.CreateAsset(ctx, asset); err != nil {
+		t.Fatal(err)
+	}
+	loadedAsset, err := st.GetAsset(ctx, asset.ID)
+	if err != nil || loadedAsset.Normalized != "example.com" {
+		t.Fatalf("asset = %#v, err=%v", loadedAsset, err)
+	}
+	assets, total, err := st.ListAssets(ctx, 10, 0)
+	if err != nil || total != 1 || len(assets) != 1 {
+		t.Fatalf("assets total=%d len=%d err=%v", total, len(assets), err)
+	}
+
+	authz := &models.Authorization{
+		ID: uuid.NewString(), AssetID: asset.ID,
+		Scope: map[string]interface{}{"paths": []string{"/app"}}, AllowedCIDRs: []string{"93.184.216.0/24"},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		ApprovedBy: "admin", DocumentRef: "lab-001", Status: "active", CreatedAt: now,
+	}
+	if err := st.CreateAuthorization(ctx, authz); err != nil {
+		t.Fatal(err)
+	}
+	loadedAuth, err := st.GetAuthorization(ctx, authz.ID)
+	if err != nil || loadedAuth.AssetValue != "example.com" || loadedAuth.Status != "active" {
+		t.Fatalf("authorization = %#v, err=%v", loadedAuth, err)
+	}
+	authorizations, total, err := st.ListAuthorizations(ctx, "active", 10, 0)
+	if err != nil || total != 1 || len(authorizations) != 1 {
+		t.Fatalf("authorizations total=%d len=%d err=%v", total, len(authorizations), err)
+	}
+
+	task := &models.ScanTask{
+		ID: uuid.NewString(), Name: "authorized", Target: "https://example.com", TargetType: "web",
+		Status: "pending", AuthzID: authz.ID, CreatedAt: now,
+	}
+	if err := st.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	loadedTask, err := st.GetTask(ctx, task.ID)
+	if err != nil || loadedTask.AuthzID != authz.ID {
+		t.Fatalf("task authz = %#v, err=%v", loadedTask, err)
+	}
+	vuln := &models.Vulnerability{
+		ID: uuid.NewString(), TaskID: task.ID, AuthzID: authz.ID, Source: "scan",
+		Type: "SQL 注入", Severity: "critical", URL: "https://example.com/app", CWE: "CWE-89",
+		Status: "new", FoundAt: now,
+	}
+	if err := st.InsertResults(ctx, []*models.Vulnerability{vuln}); err != nil {
+		t.Fatal(err)
+	}
+	results, err := st.ListResults(ctx, task.ID)
+	if err != nil || len(results) != 1 || results[0].AuthzID != authz.ID ||
+		results[0].Source != "scan" || results[0].CWEID != "CWE-89" {
+		t.Fatalf("finding = %#v, err=%v", results, err)
+	}
+
+	affected, err := st.RevokeAuthorization(ctx, authz.ID)
+	if err != nil || affected != 1 {
+		t.Fatalf("revoke affected=%d err=%v", affected, err)
+	}
+	loadedAuth, err = st.GetAuthorization(ctx, authz.ID)
+	if err != nil || loadedAuth.Status != "revoked" {
+		t.Fatalf("revoked authorization = %#v, err=%v", loadedAuth, err)
 	}
 }
 

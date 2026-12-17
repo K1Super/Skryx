@@ -15,15 +15,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
+
+	"skryx/scanner/internal/shared/audit"
+	"skryx/scanner/internal/store"
 )
 
 // newTestManager 在独立数据库中运行认证集成测试，结束后删除该数据库。
-// 未设置 SKX_TEST_PG_ADMIN_DSN 时自动跳过，避免触碰真实业务库。
+// 未设置 SKX_TEST_PG_DSN 时自动跳过，避免触碰真实业务库。
 func newTestManager(t *testing.T, options Options) *Manager {
 	t.Helper()
-	adminDSN := os.Getenv("SKX_TEST_PG_ADMIN_DSN")
+	adminDSN := os.Getenv("SKX_TEST_PG_DSN")
 	if adminDSN == "" {
-		t.Skip("SKX_TEST_PG_ADMIN_DSN not set; skipping PostgreSQL integration tests")
+		adminDSN = os.Getenv("SKX_TEST_PG_ADMIN_DSN")
+	}
+	if adminDSN == "" {
+		t.Skip("SKX_TEST_PG_DSN not set; skipping PostgreSQL integration tests")
 	}
 
 	ctx := context.Background()
@@ -62,6 +68,9 @@ func newTestManager(t *testing.T, options Options) *Manager {
 	}
 	if options.SessionTTL == 0 {
 		options.SessionTTL = time.Hour
+	}
+	if err := store.Migrate(ctx, options.DSN); err != nil {
+		t.Fatalf("migrate auth test database: %v", err)
 	}
 	manager, err := New(ctx, options, zap.NewNop())
 	if err != nil {
@@ -152,11 +161,18 @@ func TestManagerLifecycle(t *testing.T) {
 
 	var events int
 	if err := manager.store.pool.QueryRow(ctx,
-		`SELECT count(*) FROM scanner.auth_audit_logs WHERE event = 'login_success'`).Scan(&events); err != nil {
+		`SELECT count(*) FROM shared.audit_events WHERE action = 'login_success'`).Scan(&events); err != nil {
 		t.Fatalf("query audit: %v", err)
 	}
 	if events == 0 {
 		t.Fatal("login_success audit missing")
+	}
+	report, err := audit.Verify(ctx, manager.store.pool)
+	if err != nil {
+		t.Fatalf("verify audit chain: %v", err)
+	}
+	if report.Events == 0 {
+		t.Fatal("audit chain is empty")
 	}
 }
 

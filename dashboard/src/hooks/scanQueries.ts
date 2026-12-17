@@ -36,6 +36,9 @@ export interface ScanSummary {
 export interface ScanResultItem {
   id: string
   task_id: string
+  authz_id?: string
+  asset_id?: string
+  source?: string
   type: string
   category: string
   severity: string
@@ -49,11 +52,31 @@ export interface ScanResultItem {
   reference?: string[]
   cvss?: number
   cwe?: string
+  cwe_id?: string
   confidence?: string
   status?: string
   status_updated_at?: string
+  verification_state?: string
+  exploit_state?: string
   found_at: string
   tags?: string[]
+}
+
+export interface FindingCount {
+  key: string
+  count: number
+}
+
+export interface FindingsStats {
+  task_id?: string
+  total: number
+  open: number
+  type_count: number
+  by_severity: Record<string, number>
+  by_status: Record<string, number>
+  by_source: Record<string, number>
+  top_types: FindingCount[]
+  top_urls: FindingCount[]
 }
 
 export interface ScanResults {
@@ -99,6 +122,28 @@ export function useScanSummary(options: QueryOptions = {}) {
   })
 }
 
+/** 单条发现详情，供独立详情路由直接加载。 */
+export function useFindingDetail(findingId?: string) {
+  return useQuery({
+    queryKey: ['finding', findingId],
+    queryFn: () => request.get(`/findings/${findingId}`) as Promise<ScanResultItem>,
+    enabled: Boolean(findingId),
+  })
+}
+
+/** 当前任务的发现聚合，与 /scan/results 默认任务口径一致。 */
+export function useFindingsStats(taskId?: string, options: QueryOptions = {}) {
+  return useQuery({
+    queryKey: ['findings-stats', taskId || 'current'],
+    queryFn: () => request.get(
+      '/findings/stats',
+      taskId ? { params: { task_id: taskId } } : undefined,
+    ) as Promise<FindingsStats>,
+    refetchInterval: 15000,
+    ...options,
+  })
+}
+
 /** 更新单条漏洞的处置状态并刷新结果与汇总。 */
 export function useUpdateResultStatus() {
   const queryClient = useQueryClient()
@@ -108,6 +153,8 @@ export function useUpdateResultStatus() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['scan-results'] })
       queryClient.invalidateQueries({ queryKey: ['scan-summary'] })
+      queryClient.invalidateQueries({ queryKey: ['findings-stats'] })
+      queryClient.invalidateQueries({ queryKey: ['finding'] })
     },
   })
 }

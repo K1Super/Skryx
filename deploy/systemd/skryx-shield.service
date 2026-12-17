@@ -1,0 +1,20 @@
+[Unit]
+# Skryx 防护数据面：反向代理、WAF、防护事件与回放仿真。
+# 安装：sudo /opt/skryx/scanner service install shield
+Description=Skryx Shield Data Plane
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/skryx
+EnvironmentFile=-/opt/skryx/.env.local
+ExecStart=/opt/skryx/scanner shield
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target

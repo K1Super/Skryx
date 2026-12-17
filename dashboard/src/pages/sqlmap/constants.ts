@@ -641,7 +641,6 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       getColumns: true,
       getSchema: true,
       getCount: true,
-      dumpAll: true,
       threads: 2,
     },
   },

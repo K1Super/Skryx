@@ -1,1 +1,0 @@
-https://sekumart.sekuripy.hr/login.php (GET)  # sqlmap.py --api -c C:\Users\Administrator\AppData\Local\Temp\sqlmapconfig-xd5dep38

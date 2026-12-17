@@ -1,1 +1,0 @@
-https://k1super.xyz/search?q=skryxtest (GET)  # sqlmap.py --api -c C:\Users\Administrator\AppData\Local\Temp\sqlmapconfig-e7rkxsjb

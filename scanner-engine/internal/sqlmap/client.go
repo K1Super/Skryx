@@ -2,9 +2,10 @@ package sqlmap
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"time"
 )
@@ -12,8 +13,8 @@ import (
 /**
  * client.go - sqlmapapi REST 客户端
  *
- * 封装对 sqlmapapi 的常用调用，供 QuickStartHandler 等高级封装使用。
- * 走同进程反向代理（直接 HTTP 调用 127.0.0.1:8775）。
+ * 封装对 sqlmapapi 的常用调用，供 QuickStartHandler 与破坏性操作接口使用。
+ * 所有请求携带上下文并限制响应体大小，避免上游挂起或异常响应拖垮管理台。
  *
  * 端点对照（sqlmapapi REST API）：
  *   GET  /task/new                     创建任务
@@ -30,6 +31,12 @@ import (
  *   GET  /download/<id>/<target>/<f>   下载文件
  */
 
+const (
+	maxClientResponseBytes = 8 << 20
+	maxQuickStartBodyBytes = 1 << 20
+	maxErrorSnippetBytes   = 200
+)
+
 // Client 是 sqlmapapi 的 REST 客户端
 type Client struct {
 	manager *Manager
@@ -45,12 +52,12 @@ func NewClient(m *Manager) *Client {
 }
 
 // TaskNew 创建新任务，返回 sqlmapapi 的 taskid
-func (c *Client) TaskNew() (string, error) {
+func (c *Client) TaskNew(ctx context.Context) (string, error) {
 	var resp struct {
 		Success bool   `json:"success"`
 		TaskID  string `json:"taskid"`
 	}
-	if err := c.get("/task/new", &resp); err != nil {
+	if err := c.get(ctx, "/task/new", &resp); err != nil {
 		return "", err
 	}
 	if !resp.Success {
@@ -60,13 +67,16 @@ func (c *Client) TaskNew() (string, error) {
 }
 
 // OptionSet 设置任务选项（覆盖式）
-func (c *Client) OptionSet(taskID string, options map[string]interface{}) error {
+func (c *Client) OptionSet(ctx context.Context, taskID string, options map[string]interface{}) error {
+	if err := ValidateOptions(options); err != nil {
+		return err
+	}
 	body, _ := json.Marshal(options)
 	var resp struct {
 		Success bool   `json:"success"`
 		Message string `json:"message"`
 	}
-	if err := c.post("/option/"+taskID+"/set", body, &resp); err != nil {
+	if err := c.post(ctx, "/option/"+taskID+"/set", body, &resp); err != nil {
 		return err
 	}
 	if !resp.Success {
@@ -81,14 +91,14 @@ func (c *Client) OptionSet(taskID string, options map[string]interface{}) error 
 // 注：sqlmapapi 的 /scan/<id>/start 响应中 engineid 是 number 类型（如 21868），
 // 不是 string。此处用 int 接收，避免 JSON 反序列化失败。
 // 调用方应通过 fmt.Sprintf 转换为字符串再回传给前端。
-func (c *Client) ScanStart(taskID string, options map[string]interface{}) (int, error) {
+func (c *Client) ScanStart(ctx context.Context, taskID string, options map[string]interface{}) (int, error) {
 	body, _ := json.Marshal(options)
 	var resp struct {
 		Success  bool   `json:"success"`
 		EngineID int    `json:"engineid"`
 		Message  string `json:"message"`
 	}
-	if err := c.post("/scan/"+taskID+"/start", body, &resp); err != nil {
+	if err := c.post(ctx, "/scan/"+taskID+"/start", body, &resp); err != nil {
 		return 0, err
 	}
 	if !resp.Success {
@@ -98,12 +108,12 @@ func (c *Client) ScanStart(taskID string, options map[string]interface{}) (int, 
 }
 
 // ScanStop 停止扫描
-func (c *Client) ScanStop(taskID string) error {
+func (c *Client) ScanStop(ctx context.Context, taskID string) error {
 	var resp struct {
 		Success bool   `json:"success"`
 		Message string `json:"message"`
 	}
-	if err := c.get("/scan/"+taskID+"/stop", &resp); err != nil {
+	if err := c.get(ctx, "/scan/"+taskID+"/stop", &resp); err != nil {
 		return err
 	}
 	if !resp.Success {
@@ -113,12 +123,12 @@ func (c *Client) ScanStop(taskID string) error {
 }
 
 // ScanKill 强制结束
-func (c *Client) ScanKill(taskID string) error {
+func (c *Client) ScanKill(ctx context.Context, taskID string) error {
 	var resp struct {
 		Success bool   `json:"success"`
 		Message string `json:"message"`
 	}
-	if err := c.get("/scan/"+taskID+"/kill", &resp); err != nil {
+	if err := c.get(ctx, "/scan/"+taskID+"/kill", &resp); err != nil {
 		return err
 	}
 	if !resp.Success {
@@ -128,12 +138,12 @@ func (c *Client) ScanKill(taskID string) error {
 }
 
 // TaskDelete 删除任务
-func (c *Client) TaskDelete(taskID string) error {
+func (c *Client) TaskDelete(ctx context.Context, taskID string) error {
 	var resp struct {
 		Success bool   `json:"success"`
 		Message string `json:"message"`
 	}
-	if err := c.get("/task/"+taskID+"/delete", &resp); err != nil {
+	if err := c.get(ctx, "/task/"+taskID+"/delete", &resp); err != nil {
 		return err
 	}
 	if !resp.Success {
@@ -143,14 +153,14 @@ func (c *Client) TaskDelete(taskID string) error {
 }
 
 // ScanStatus 查询状态，返回 status: "not running" | "running" | "terminated"
-func (c *Client) ScanStatus(taskID string) (status string, returncode int, err error) {
+func (c *Client) ScanStatus(ctx context.Context, taskID string) (status string, returncode int, err error) {
 	var resp struct {
 		Success    bool   `json:"success"`
 		Status     string `json:"status"`
 		ReturnCode int    `json:"returncode"`
 		Message    string `json:"message"`
 	}
-	if err := c.get("/scan/"+taskID+"/status", &resp); err != nil {
+	if err := c.get(ctx, "/scan/"+taskID+"/status", &resp); err != nil {
 		return "", 0, err
 	}
 	if !resp.Success {
@@ -160,31 +170,31 @@ func (c *Client) ScanStatus(taskID string) (status string, returncode int, err e
 }
 
 // ScanData 获取扫描数据
-func (c *Client) ScanData(taskID string) (map[string]interface{}, error) {
+func (c *Client) ScanData(ctx context.Context, taskID string) (map[string]interface{}, error) {
 	var resp map[string]interface{}
-	if err := c.get("/scan/"+taskID+"/data", &resp); err != nil {
+	if err := c.get(ctx, "/scan/"+taskID+"/data", &resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
 }
 
 // ScanLog 获取日志
-func (c *Client) ScanLog(taskID string) ([]map[string]interface{}, error) {
+func (c *Client) ScanLog(ctx context.Context, taskID string) ([]map[string]interface{}, error) {
 	var resp struct {
 		Success bool                     `json:"success"`
 		Log     []map[string]interface{} `json:"log"`
 		Message string                   `json:"message"`
 	}
-	if err := c.get("/scan/"+taskID+"/log", &resp); err != nil {
+	if err := c.get(ctx, "/scan/"+taskID+"/log", &resp); err != nil {
 		return nil, err
 	}
 	return resp.Log, nil
 }
 
 // TaskList 列出所有任务（不带 admin token，仅本机）
-func (c *Client) TaskList() (map[string]interface{}, error) {
+func (c *Client) TaskList(ctx context.Context) (map[string]interface{}, error) {
 	var resp map[string]interface{}
-	if err := c.get("/admin/list", &resp); err != nil {
+	if err := c.get(ctx, "/admin/list", &resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -193,31 +203,27 @@ func (c *Client) TaskList() (map[string]interface{}, error) {
 // QuickStart 一站式：创建任务 → 设置选项 → 启动扫描
 // 返回 taskid 与 engineid（数字型）
 //
-// sqlmapapi 正确调用顺序：
+// 调用顺序不能变更：
 //  1. POST /task/new                  → 获取 taskid
-//  2. POST /option/<taskid>/set        → 用 options 配置任务（关键步骤，不能跳过）
-//  3. POST /scan/<taskid>/start        → 启动扫描（body 为空对象 {}，不传 options）
-//
-// 之前 QuickStart 跳过了 option/set，把 options 直接传给 scan/start，
-// 导致 sqlmapapi 把 options 当作未知字段忽略，扫描以默认配置启动（无目标 URL），
-// 随后立即 returncode=1 退出，前端表现为"任务创建后立即删除"。
-func (c *Client) QuickStart(options map[string]interface{}) (taskID string, engineID int, err error) {
+//  2. POST /option/<taskid>/set        → 用 options 配置任务
+//  3. POST /scan/<taskid>/start        → 启动扫描（body 为空对象 {}）
+func (c *Client) QuickStart(ctx context.Context, options map[string]interface{}) (taskID string, engineID int, err error) {
 	// 1. 创建任务
-	taskID, err = c.TaskNew()
+	taskID, err = c.TaskNew(ctx)
 	if err != nil {
 		return "", 0, fmt.Errorf("task/new: %w", err)
 	}
 
 	// 2. 设置选项（关键步骤：将 options 应用到任务）
-	if err = c.OptionSet(taskID, options); err != nil {
-		_ = c.TaskDelete(taskID)
+	if err = c.OptionSet(ctx, taskID, options); err != nil {
+		_ = c.TaskDelete(context.WithoutCancel(ctx), taskID)
 		return "", 0, fmt.Errorf("option/set: %w", err)
 	}
 
 	// 3. 启动扫描（body 必须为空对象 {}，options 已通过上一步应用）
-	engineID, err = c.ScanStart(taskID, map[string]interface{}{})
+	engineID, err = c.ScanStart(ctx, taskID, map[string]interface{}{})
 	if err != nil {
-		_ = c.TaskDelete(taskID)
+		_ = c.TaskDelete(context.WithoutCancel(ctx), taskID)
 		return "", 0, fmt.Errorf("scan/start: %w", err)
 	}
 	return taskID, engineID, nil
@@ -227,49 +233,57 @@ func (c *Client) QuickStart(options map[string]interface{}) (taskID string, engi
 // HTTP 工具
 // ============================================================
 
-func (c *Client) get(path string, out interface{}) error {
-	if !c.manager.IsRunning() {
-		return fmt.Errorf("sqlmapapi not running")
-	}
-	u := c.manager.BaseURL() + path
-	req, err := http.NewRequest(http.MethodGet, u, nil)
-	if err != nil {
-		return err
-	}
-	c.manager.attachAuth(req)
-	resp, err := c.httpc.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, _ := ioutil.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
-	}
-	return jsonDecode(bytes.NewReader(body), out)
+func (c *Client) get(ctx context.Context, path string, out interface{}) error {
+	return c.do(ctx, http.MethodGet, path, nil, out)
 }
 
-func (c *Client) post(path string, body []byte, out interface{}) error {
+func (c *Client) post(ctx context.Context, path string, body []byte, out interface{}) error {
+	return c.do(ctx, http.MethodPost, path, body, out)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body []byte, out interface{}) error {
 	if !c.manager.IsRunning() {
 		return fmt.Errorf("sqlmapapi not running")
 	}
 	u := c.manager.BaseURL() + path
-	req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(body))
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, reader)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	c.manager.attachAuth(req)
+
 	resp, err := c.httpc.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	respBody, _ := ioutil.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxClientResponseBytes))
+	if err != nil {
+		return fmt.Errorf("读取 sqlmapapi 响应失败: %w", err)
 	}
-	return jsonDecode(bytes.NewReader(respBody), out)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, errorSnippet(respBody))
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(respBody, out)
+}
+
+// errorSnippet 截断上游错误正文，避免超长内容进入错误链。
+func errorSnippet(body []byte) string {
+	if len(body) > maxErrorSnippetBytes {
+		return string(body[:maxErrorSnippetBytes]) + "..."
+	}
+	return string(body)
 }
 
 // ============================================================
@@ -292,18 +306,11 @@ func (c *Client) QuickStartHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Options map[string]interface{} `json:"options"`
 	}
-	body, err := ioutil.ReadAll(r.Body)
-	if err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxQuickStartBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
 			"message": "invalid request body",
-		})
-		return
-	}
-	if err := jsonDecode(bytes.NewReader(body), &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
-			"success": false,
-			"message": "invalid JSON: " + err.Error(),
 		})
 		return
 	}
@@ -311,6 +318,13 @@ func (c *Client) QuickStartHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
 			"message": "options required",
+		})
+		return
+	}
+	if err := ValidateOptions(req.Options); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]interface{}{
+			"success": false,
+			"message": err.Error(),
 		})
 		return
 	}
@@ -333,9 +347,9 @@ func (c *Client) QuickStartHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	taskID, engineID, err := c.QuickStart(req.Options)
+	taskID, engineID, err := c.QuickStart(r.Context(), req.Options)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
+		writeJSON(w, http.StatusBadGateway, map[string]interface{}{
 			"success": false,
 			"message": err.Error(),
 		})

@@ -56,7 +56,7 @@ const SqlMapConsole: React.FC = () => {
 
   // 创建任务成功后跳转到独立详情页（不在 Tabs 内显示）
   const handleTaskCreated = (taskId: string) => {
-    navigate(`/sqlmap/tasks/${taskId}`)
+    navigate(`/offense/exploit/${taskId}`)
   }
 
   const tabItems = [

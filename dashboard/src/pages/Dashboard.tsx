@@ -161,7 +161,7 @@ const Dashboard: React.FC = () => {
   return (
     <div>
       <PageActions>
-        <Button icon={<PlusOutlined />} onClick={() => navigate('/scan/create')}>新建扫描</Button>
+        <Button icon={<PlusOutlined />} onClick={() => navigate('/offense/campaigns/new')}>新建扫描</Button>
         <Button icon={<ReloadOutlined />} onClick={refetchAll} loading={loading}>刷新</Button>
       </PageActions>
 
@@ -251,7 +251,7 @@ const Dashboard: React.FC = () => {
           <Card
             title="进行中任务"
             extra={
-              <Button type="link" size="small" onClick={() => navigate('/scan/list?status=active')}>
+              <Button type="link" size="small" onClick={() => navigate('/offense/campaigns?status=active')}>
                 全部任务
               </Button>
             }
@@ -294,7 +294,7 @@ const Dashboard: React.FC = () => {
           <Card
             title="当前任务最新漏洞"
             extra={
-              <Button type="link" size="small" onClick={() => navigate('/vulnerabilities')}>
+              <Button type="link" size="small" onClick={() => navigate('/offense/findings')}>
                 查看全部
               </Button>
             }

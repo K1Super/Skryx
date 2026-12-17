@@ -62,7 +62,10 @@ func TestLoadPrecedence(t *testing.T) {
 	t.Setenv("SKX_PG_PASSWORD", "env-pass")
 	t.Setenv("BIND_HOST", "")
 
-	cfg := load(dir)
+	cfg, err := load(dir)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
 	if cfg.BindHost != "10.0.0.5" {
 		t.Fatalf("BindHost = %q, want dotenv override", cfg.BindHost)
 	}
@@ -81,7 +84,10 @@ func TestLoadDefaultsWithoutCredentials(t *testing.T) {
 	t.Setenv("SKX_PG_PASSWORD", "")
 	t.Setenv("PG_PASSWORD", "")
 
-	cfg := load(t.TempDir())
+	cfg, err := load(t.TempDir())
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
 	if cfg.BindHost != "127.0.0.1" {
 		t.Fatalf("BindHost = %q", cfg.BindHost)
 	}
@@ -106,5 +112,117 @@ func TestPostgreSQLDSN(t *testing.T) {
 		if !strings.Contains(dsn, fragment) {
 			t.Fatalf("DSN missing %q: %s", fragment, dsn)
 		}
+	}
+}
+
+func TestValidateRejectsMissingPassword(t *testing.T) {
+	cfg := defaults()
+	cfg.PostgreSQL.Password = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate should reject empty postgresql password")
+	}
+}
+
+func TestValidateAcceptsCompleteConfig(t *testing.T) {
+	cfg := defaults()
+	cfg.PostgreSQL.Password = "secret"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func validShieldConfig() *Config {
+	cfg := defaults()
+	cfg.PostgreSQL.Password = "secret"
+	return cfg
+}
+
+// TestValidateShieldPublicBinding 验证公网绑定必须显式允许，且管理口永远只允许回环。
+func TestValidateShieldPublicBinding(t *testing.T) {
+	cfg := validShieldConfig()
+	cfg.ShieldHTTPAddr = "0.0.0.0:80"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "SHIELD_ALLOW_PUBLIC") {
+		t.Fatalf("未显式允许公网时必须拒绝: %v", err)
+	}
+
+	cfg = validShieldConfig()
+	cfg.ShieldHTTPSAddr = "0.0.0.0:443"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "SHIELD_ALLOW_PUBLIC") {
+		t.Fatalf("HTTPS 非回环同样必须显式允许: %v", err)
+	}
+
+	cfg = validShieldConfig()
+	cfg.ShieldAdminAddr = "0.0.0.0:8084"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "shield_admin_addr") {
+		t.Fatalf("管理口必须拒绝非回环绑定: %v", err)
+	}
+
+	cfg = validShieldConfig()
+	cfg.ShieldHTTPAddr = "0.0.0.0:80"
+	cfg.ShieldHTTPSAddr = "0.0.0.0:443"
+	cfg.ShieldAllowPublic = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("公开绑定应通过基础校验: %v", err)
+	}
+}
+
+// TestValidateShieldTLSAndACME 验证 TLS/ACME 参数校验与地址冲突检测。
+func TestValidateShieldTLSAndACME(t *testing.T) {
+	cfg := validShieldConfig()
+	cfg.ShieldACMEEnabled = true
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "shield_acme_email") {
+		t.Fatalf("启用 ACME 但缺少邮箱必须拒绝: %v", err)
+	}
+
+	cfg = validShieldConfig()
+	cfg.ShieldACMEEnabled = true
+	cfg.ShieldACMEEmail = "ops@example.com"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("合法 ACME 配置应通过: %v", err)
+	}
+
+	cfg.ShieldACMEDirectory = "http://acme.invalid/directory"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "shield_acme_directory") {
+		t.Fatalf("ACME 目录必须为 https: %v", err)
+	}
+
+	cfg = validShieldConfig()
+	cfg.ShieldHTTPSAddr = cfg.ShieldHTTPAddr
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "不能相同") {
+		t.Fatalf("数据口与管理口地址冲突必须拒绝: %v", err)
+	}
+
+	cfg = validShieldConfig()
+	cfg.ShieldHTTPSAddr = "127.0.0.1:70000"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "shield_https_addr") {
+		t.Fatalf("非法端口必须拒绝: %v", err)
+	}
+
+	cfg = validShieldConfig()
+	cfg.ShieldCertDir = " "
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "shield_cert_dir") {
+		t.Fatalf("证书目录不能为空: %v", err)
+	}
+}
+
+func TestShieldPublicBindingAndHTTPSPort(t *testing.T) {
+	cfg := defaults()
+	if cfg.ShieldPublicBinding() {
+		t.Fatal("默认配置不应判定为公网绑定")
+	}
+	cfg.ShieldHTTPSAddr = "0.0.0.0:443"
+	if !cfg.ShieldPublicBinding() {
+		t.Fatal("非回环 HTTPS 地址应判定为公网绑定")
+	}
+	if port := cfg.ShieldHTTPSPort(); port != 443 {
+		t.Fatalf("port = %d", port)
+	}
+	cfg.ShieldHTTPSAddr = "127.0.0.1:8443"
+	if port := cfg.ShieldHTTPSPort(); port != 8443 {
+		t.Fatalf("port = %d", port)
+	}
+	cfg.ShieldHTTPSAddr = "broken"
+	if port := cfg.ShieldHTTPSPort(); port != 443 {
+		t.Fatalf("非法地址应回落到 443: %d", port)
 	}
 }

@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -67,6 +70,29 @@ func GenerateCA(certPath, keyPath string) error {
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
 		_ = os.Remove(certPath)
 		return err
+	}
+	// 私钥权限无法收紧时删除产物，避免留下可被其它用户读取的中间人密钥。
+	if err := restrictPrivateKey(keyPath); err != nil {
+		_ = os.Remove(certPath)
+		_ = os.Remove(keyPath)
+		return err
+	}
+	return nil
+}
+
+// restrictPrivateKey 收紧私钥文件权限。
+// Windows 的 0600 位不生效，改为移除 ACL 继承并只授予当前用户读取权限。
+func restrictPrivateKey(path string) error {
+	if runtime.GOOS != "windows" {
+		return os.Chmod(path, 0o600)
+	}
+	user := os.Getenv("USERNAME")
+	if user == "" {
+		return fmt.Errorf("无法确定当前用户，拒绝生成未受保护的 CA 私钥")
+	}
+	out, err := exec.Command("icacls", path, "/inheritance:r", "/grant:r", user+":R").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("设置 CA 私钥 ACL 失败: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

@@ -11,7 +11,7 @@
 import React from 'react'
 import {
   Card, Row, Col, Typography, Empty, Alert, Tag, Form, Input,
-  Button, message, Descriptions, Tooltip, Collapse,
+  Button, message, Descriptions, Tooltip, Collapse, Modal,
 } from 'antd'
 import {
   FolderOpenOutlined, FileTextOutlined, DownloadOutlined,
@@ -90,7 +90,14 @@ export default function FilesystemPanel({ groupedData, taskId }: FilesystemPanel
   })
 
   const handleSetReadOption = (path: string) => {
-    setReadOptionMutation.mutate(path)
+    Modal.confirm({
+      title: '确认读取目标文件？',
+      content: `将设置 fileRead=${path} 并重启该任务，可能在被测主机上读取敏感文件`,
+      okText: '确认读取',
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: () => setReadOptionMutation.mutateAsync(path).catch(() => undefined),
+    })
   }
 
   const handleCopy = (content: string) => {

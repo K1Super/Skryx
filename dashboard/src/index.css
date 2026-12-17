@@ -247,7 +247,6 @@ body {
 .skx-logo-block {
   display: flex;
   align-items: center;
-  gap: 10px;
   min-width: 0;
   padding: 0;
   border: 0;
@@ -260,13 +259,6 @@ body {
 
 .skx-logo-block > span {
   display: block;
-}
-
-.skx-logo-mark {
-  width: 26px;
-  height: 26px;
-  object-fit: contain;
-  flex-shrink: 0;
 }
 
 .skx-wordmark {
@@ -398,62 +390,78 @@ body .skx-menu .ant-menu-item-selected {
   flex-shrink: 0;
 }
 
+/* 侧栏底部工具坞：纯图标三等分命中区，与导航保持同一节奏 */
 .skx-sidebar-foot {
   margin-top: auto;
   flex-shrink: 0;
+  display: flex;
+  gap: 2px;
   padding: 8px 10px 12px;
   border-top: 1px solid var(--skx-separator);
 }
 
-.skx-sidebar-item {
+.skx-sidebar-icon {
+  position: relative;
+  flex: 1;
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: 100%;
+  justify-content: center;
+  min-width: 0;
   height: 34px;
-  padding: 0 12px;
+  padding: 0;
   border: 0;
   border-radius: var(--skx-radius-sm);
   background: transparent;
   color: var(--skx-label-2);
   font: inherit;
-  font-size: 13px;
   cursor: pointer;
   transition: background var(--skx-dur) ease, color var(--skx-dur) ease;
 }
 
-.skx-sidebar-item > .anticon {
-  font-size: 15px;
+.skx-sidebar-icon > .anticon {
+  font-size: 16px;
 }
 
-.skx-sidebar-item:hover {
+.skx-sidebar-icon:hover {
   background: var(--skx-fill-2);
   color: var(--skx-label);
 }
 
-.skx-sidebar-item.is-active {
-  background: var(--skx-fill);
-  color: var(--skx-accent-text);
-  font-weight: 600;
+.skx-sidebar-icon:active {
+  background: var(--skx-fill-3);
 }
 
-/* 侧栏未读与账户信息统一右对齐，保持三行工具区节奏一致 */
-.skx-sidebar-count {
-  margin-left: auto;
-  font-size: 11px;
-  font-weight: 500;
+.skx-sidebar-icon.is-active {
+  background: var(--skx-fill);
+  color: var(--skx-accent-text);
+}
+
+/* 未读计数贴附铃铛右上角，不改变纯图标形态 */
+.skx-sidebar-glyph {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.skx-sidebar-glyph > .anticon {
+  font-size: 16px;
+}
+
+.skx-sidebar-badge {
+  position: absolute;
+  top: -6px;
+  right: -10px;
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
   color: var(--skx-accent-text);
   font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 
 .skx-sidebar-account .skx-avatar {
   flex-shrink: 0;
-}
-
-.skx-sidebar-item .skx-sidebar-caret {
-  margin-left: auto;
-  font-size: 10px;
-  color: var(--skx-label-3);
 }
 
 /* 表格内细进度轨道 */
@@ -1492,13 +1500,6 @@ body .ant-segmented .ant-segmented-item-selected {
 .skx-auth-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-
-.skx-auth-mark {
-  width: 36px;
-  height: 36px;
-  object-fit: contain;
 }
 
 .skx-auth-wordmark {

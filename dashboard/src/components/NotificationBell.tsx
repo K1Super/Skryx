@@ -211,9 +211,9 @@ const NotificationBell: React.FC = () => {
 
     setOpen(false)
     if (notice.type === 'vuln') {
-      navigate('/vulnerabilities')
+      navigate('/offense/findings')
     } else if (notice.type === 'scan_start' || notice.type === 'scan_done' || notice.type === 'scan_error') {
-      navigate('/scan/list')
+      navigate('/offense/campaigns')
     } else if (notice.type === 'engine') {
       navigate('/settings')
     }
@@ -381,10 +381,18 @@ const NotificationBell: React.FC = () => {
       arrow={false}
       overlayInnerStyle={{ padding: 0 }}
     >
-      <button type="button" className="skx-sidebar-item" aria-label="通知中心">
-        <BellOutlined />
-        <span>通知中心</span>
-        {unreadCount > 0 && <span className="skx-sidebar-count">{unreadCount}</span>}
+      <button
+        type="button"
+        className="skx-sidebar-icon"
+        title={unreadCount > 0 ? `通知中心 · ${unreadCount} 条未读` : '通知中心'}
+        aria-label="通知中心"
+      >
+        <span className="skx-sidebar-glyph">
+          <BellOutlined />
+          {unreadCount > 0 && (
+            <span className="skx-sidebar-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>
+          )}
+        </span>
       </button>
     </Popover>
   )

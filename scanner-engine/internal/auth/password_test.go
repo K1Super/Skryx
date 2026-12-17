@@ -11,7 +11,8 @@ func TestHashAndVerifyPassword(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hash password: %v", err)
 	}
-	if !strings.HasPrefix(encoded, passwordAlgorithm+"$") {
+	wantPrefix := "$" + passwordAlgorithm + "$v=19$m=65536,t=3,p=1$"
+	if !strings.HasPrefix(encoded, wantPrefix) {
 		t.Fatalf("unexpected hash format: %q", encoded)
 	}
 	if !VerifyPassword(encoded, password) {
@@ -34,9 +35,13 @@ func TestVerifyPasswordRejectsMalformedHash(t *testing.T) {
 	cases := []string{
 		"",
 		"plain-text",
-		"pbkdf2-sha256$abc$c2FsdA$aGFzaA",
-		"pbkdf2-sha256$600000$not-base64$aGFzaA",
-		"md5$600000$c2FsdA$aGFzaA",
+		"pbkdf2-sha256$600000$c2FsdA$aGFzaA",
+		"$argon2id$v=19$m=65536,t=3,p=1$not-base64$c2FsdA",
+		"$argon2id$v=16$m=65536,t=3,p=1$c2FsdA$aGFzaA",
+		"$argon2i$v=19$m=65536,t=3,p=1$c2FsdA$aGFzaA",
+		"$argon2id$v=19$m=1048576,t=3,p=1$c2FsdA$aGFzaA",
+		"$argon2id$v=19$m=65536,t=99,p=1$c2FsdA$aGFzaA",
+		"$argon2id$v=19$m=65536,t=3,p=1$c2FsdA$aGFzaA",
 	}
 	for _, encoded := range cases {
 		if VerifyPassword(encoded, "Skryx-Strong-Pass-2026") {

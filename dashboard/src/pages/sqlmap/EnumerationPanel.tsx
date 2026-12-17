@@ -127,17 +127,7 @@ export default function EnumerationPanel({ groupedData, taskId }: EnumerationPan
     return Object.values(CT).some((t) => groupedData[t]?.length > 0)
   }, [groupedData])
 
-  if (!hasAnyData) {
-    return (
-      <Empty
-        description="暂无枚举数据，请确保任务选项中启用了 getBanner / getCurrentUser / getDbs / getTables / dumpTable 等枚举开关"
-        image={Empty.PRESENTED_IMAGE_SIMPLE}
-        style={{ padding: 40 }}
-      />
-    )
-  }
-
-  // DBS → TABLES 树
+  // DBS → TABLES 树：必须在提前 return 之前调用，保证每次渲染 Hook 顺序一致。
   const dbTree = useMemo(() => {
     const tablesMap = groupedData[CT.TABLES]?.[0]?.value as Record<string, string[]> | undefined
     if (!tablesMap) {
@@ -166,6 +156,16 @@ export default function EnumerationPanel({ groupedData, taskId }: EnumerationPan
       })),
     }))
   }, [dbs, groupedData])
+
+  if (!hasAnyData) {
+    return (
+      <Empty
+        description="暂无枚举数据，请确保任务选项中启用了 getBanner / getCurrentUser / getDbs / getTables / dumpTable 等枚举开关"
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        style={{ padding: 40 }}
+      />
+    )
+  }
 
   return (
     <div>

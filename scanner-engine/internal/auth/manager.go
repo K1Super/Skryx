@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
+
+	"skryx/scanner/internal/shared/audit"
 )
 
 const (
@@ -24,12 +28,11 @@ const (
 	SessionCookieName = "skryx_session"
 
 	defaultSessionTTL   = 12 * time.Hour
+	defaultSessionIdle  = 30 * time.Minute
 	defaultMaxAttempts  = 5
 	defaultLockout      = 15 * time.Minute
 	maxSessionsPerUser  = 10
 	sessionTokenBytes   = 32
-	auditRetention      = 180 * 24 * time.Hour
-	auditCleanupPeriod  = 24 * time.Hour
 	sessionCleanupEvery = time.Hour
 )
 
@@ -54,10 +57,12 @@ type Options struct {
 	DSN            string
 	BindHost       string
 	SessionTTL     time.Duration
+	SessionIdle    time.Duration
 	MaxAttempts    int
 	Lockout        time.Duration
 	AllowedHosts   []string
 	AllowedOrigins []string
+	TrustedProxies []string
 }
 
 // RequestMeta 记录发起请求的客户端信息，用于会话与审计。不包含任何请求体。
@@ -76,11 +81,14 @@ type Status struct {
 // Manager 负责管理员账户、会话、登录限流、审计与 HTTP 访问守卫。
 type Manager struct {
 	store          *authStore
+	auditWriter    *audit.Writer
 	log            *zap.Logger
 	sessionTTL     time.Duration
+	sessionIdle    time.Duration
 	limiter        *attemptLimiter
 	allowedHosts   map[string]struct{}
 	allowedOrigins map[string]struct{}
+	trustedProxies trustedProxySet
 	now            func() time.Time
 
 	stop     chan struct{}
@@ -88,13 +96,19 @@ type Manager struct {
 	wg       sync.WaitGroup
 }
 
-// New 建立认证存储并启动过期会话与审计清理。
+// New 建立认证存储并启动过期会话清理。
 func New(ctx context.Context, opts Options, log *zap.Logger) (*Manager, error) {
 	if strings.TrimSpace(opts.DSN) == "" {
 		return nil, errors.New("认证模块缺少数据库连接串")
 	}
 	if opts.SessionTTL <= 0 {
 		opts.SessionTTL = defaultSessionTTL
+	}
+	if opts.SessionIdle <= 0 {
+		opts.SessionIdle = defaultSessionIdle
+	}
+	if opts.SessionIdle > opts.SessionTTL {
+		opts.SessionIdle = opts.SessionTTL
 	}
 	if opts.MaxAttempts <= 0 {
 		opts.MaxAttempts = defaultMaxAttempts
@@ -110,11 +124,14 @@ func New(ctx context.Context, opts Options, log *zap.Logger) (*Manager, error) {
 
 	m := &Manager{
 		store:          store,
+		auditWriter:    audit.New(store.pool),
 		log:            log,
 		sessionTTL:     opts.SessionTTL,
+		sessionIdle:    opts.SessionIdle,
 		limiter:        newAttemptLimiter(opts.MaxAttempts, opts.Lockout, opts.Lockout),
 		allowedHosts:   buildAllowedHosts(opts.BindHost, opts.AllowedHosts),
 		allowedOrigins: buildAllowedOrigins(opts.AllowedOrigins),
+		trustedProxies: buildTrustedProxies(opts.TrustedProxies),
 		now:            time.Now,
 		stop:           make(chan struct{}),
 	}
@@ -151,13 +168,15 @@ func (m *Manager) Status(ctx context.Context, r *http.Request) (Status, error) {
 	if token == "" {
 		return status, nil
 	}
-	_, username, err := m.store.sessionUser(ctx, hashToken(token), m.now())
+	now := m.now()
+	_, username, err := m.store.sessionUser(ctx, hashToken(token), now, now.Add(-m.sessionIdle))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return status, nil
 		}
 		return Status{}, err
 	}
+	m.touchSession(ctx, token)
 	status.Authenticated = true
 	status.Username = username
 	return status, nil
@@ -247,7 +266,8 @@ func (m *Manager) Logout(ctx context.Context, r *http.Request) error {
 	}
 	tokenHash := hashToken(token)
 	meta := requestMeta(r)
-	_, username, lookupErr := m.store.sessionUser(ctx, tokenHash, m.now())
+	now := m.now()
+	_, username, lookupErr := m.store.sessionUser(ctx, tokenHash, now, now.Add(-m.sessionIdle))
 	if err := m.store.deleteSession(ctx, tokenHash); err != nil {
 		return err
 	}
@@ -261,6 +281,7 @@ func (m *Manager) Logout(ctx context.Context, r *http.Request) error {
 }
 
 // ChangePassword 校验当前口令后更新，并使其他会话立即失效。
+// 当前口令校验失败计入与登录相同的限流器，阻止持有会话后的口令爆破。
 func (m *Manager) ChangePassword(ctx context.Context, r *http.Request, current, next string) error {
 	userID, username, _, err := m.authenticate(ctx, r)
 	if err != nil {
@@ -269,11 +290,25 @@ func (m *Manager) ChangePassword(ctx context.Context, r *http.Request, current, 
 	if err := ValidatePassword(next); err != nil {
 		return err
 	}
+	meta := requestMeta(r)
+	keys := m.limitKeys(username, meta.RemoteAddr)
+	for _, key := range keys {
+		if wait := m.limiter.RetryAfter(key); wait > 0 {
+			return &LockedError{RetryAfter: wait}
+		}
+	}
 	user, err := m.store.findUser(ctx, username)
 	if err != nil {
 		return err
 	}
 	if !VerifyPassword(user.PasswordHash, current) {
+		for _, key := range keys {
+			m.limiter.Fail(key)
+		}
+		m.audit(ctx, auditEntry{
+			Actor: username, Event: "password_change_failure", RemoteAddr: meta.RemoteAddr,
+			UserAgent: meta.UserAgent, Detail: "当前口令错误",
+		})
 		return ErrCurrentPassword
 	}
 	hash, err := HashPassword(next)
@@ -286,9 +321,12 @@ func (m *Manager) ChangePassword(ctx context.Context, r *http.Request, current, 
 	if err := m.store.deleteOtherSessions(ctx, userID, hashToken(sessionToken(r))); err != nil {
 		return err
 	}
+	for _, key := range keys {
+		m.limiter.Reset(key)
+	}
 	m.audit(ctx, auditEntry{
-		Actor: username, Event: "password_change", RemoteAddr: requestMeta(r).RemoteAddr,
-		UserAgent: requestMeta(r).UserAgent,
+		Actor: username, Event: "password_change", RemoteAddr: meta.RemoteAddr,
+		UserAgent: meta.UserAgent,
 	})
 	return nil
 }
@@ -338,17 +376,26 @@ func (m *Manager) authenticate(ctx context.Context, r *http.Request) (userID, us
 	if token == "" {
 		return "", "", "", ErrUnauthenticated
 	}
-	userID, username, err = m.store.sessionUser(ctx, hashToken(token), m.now())
+	now := m.now()
+	userID, username, err = m.store.sessionUser(ctx, hashToken(token), now, now.Add(-m.sessionIdle))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", "", "", ErrUnauthenticated
 		}
 		return "", "", "", err
 	}
+	m.touchSession(ctx, token)
 	return userID, username, token, nil
 }
 
-// SetSessionCookie 写入会话 Cookie；Secure 仅在 HTTPS 直连或反代声明时启用，
+// touchSession 刷新会话空闲计时；失败只记录日志，不影响当前请求。
+func (m *Manager) touchSession(ctx context.Context, token string) {
+	if err := m.store.touchSession(ctx, hashToken(token), m.now()); err != nil && m.log != nil {
+		m.log.Warn("刷新会话活跃时间失败", zap.Error(err))
+	}
+}
+
+// SetSessionCookie 写入会话 Cookie；Secure 仅在 HTTPS 直连或可信代理声明时启用，
 // 避免本地 HTTP 部署因 Secure 属性导致 Cookie 无法保存。
 func (m *Manager) SetSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
@@ -356,7 +403,7 @@ func (m *Manager) SetSessionCookie(w http.ResponseWriter, r *http.Request, token
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   isHTTPS(r),
+		Secure:   m.isHTTPS(r),
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(m.sessionTTL.Seconds()),
 	})
@@ -376,7 +423,7 @@ func (m *Manager) ClearSessionCookie(w http.ResponseWriter) {
 }
 
 func (m *Manager) audit(ctx context.Context, entry auditEntry) {
-	if m.log == nil {
+	if m.log == nil || m.auditWriter == nil {
 		return
 	}
 	entry.Path = truncate(entry.Path, 512)
@@ -384,36 +431,68 @@ func (m *Manager) audit(ctx context.Context, entry auditEntry) {
 	entry.Detail = truncate(entry.Detail, 256)
 	entry.UserAgent = truncate(entry.UserAgent, 512)
 
+	detail, err := json.Marshal(map[string]interface{}{
+		"method":      entry.Method,
+		"path":        entry.Path,
+		"status":      entry.Status,
+		"remote_addr": truncate(entry.RemoteAddr, 128),
+		"user_agent":  entry.UserAgent,
+		"detail":      entry.Detail,
+	})
+	if err != nil {
+		return
+	}
+
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	if err := m.store.insertAudit(auditCtx, uuid.NewString(), entry, m.now()); err != nil {
+	if err := m.auditWriter.Append(auditCtx, audit.Event{
+		Actor:        entry.Actor,
+		Action:       entry.Event,
+		ResourceType: "auth",
+		ClientIP:     remoteIP(entry.RemoteAddr),
+		Detail:       detail,
+		OccurredAt:   m.now(),
+	}); err != nil {
 		m.log.Warn("写入认证审计失败", zap.String("event", entry.Event), zap.Error(err))
+	}
+}
+
+// RecordAudit 记录控制面业务动作。调用方必须已完成认证。
+func (m *Manager) RecordAudit(ctx context.Context, action, resourceType, resourceID string, detail map[string]interface{}) {
+	if m.auditWriter == nil {
+		return
+	}
+	actor := Actor(ctx)
+	if actor == "" {
+		actor = "system"
+	}
+	payload, err := json.Marshal(detail)
+	if err != nil {
+		return
+	}
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := m.auditWriter.Append(auditCtx, audit.Event{
+		Actor:        actor,
+		Action:       action,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
+		Detail:       payload,
+		OccurredAt:   m.now(),
+	}); err != nil && m.log != nil {
+		m.log.Warn("写入业务审计失败", zap.String("action", action), zap.Error(err))
 	}
 }
 
 func (m *Manager) cleanupLoop() {
 	defer m.wg.Done()
 
-	lastAuditCleanup := time.Time{}
 	run := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		if _, err := m.store.deleteExpiredSessions(ctx, m.now()); err != nil && m.log != nil {
 			m.log.Warn("清理过期会话失败", zap.Error(err))
-		}
-		if time.Since(lastAuditCleanup) >= auditCleanupPeriod {
-			fresh, err := m.store.deleteAuditBefore(ctx, m.now().Add(-auditRetention))
-			if err != nil {
-				if m.log != nil {
-					m.log.Warn("清理历史审计失败", zap.Error(err))
-				}
-				return
-			}
-			lastAuditCleanup = m.now()
-			if fresh > 0 && m.log != nil {
-				m.log.Info("已清理历史审计", zap.Int64("rows", fresh))
-			}
 		}
 	}
 
@@ -455,11 +534,55 @@ func remoteIP(remoteAddr string) string {
 	return strings.TrimSpace(remoteAddr)
 }
 
-func isHTTPS(r *http.Request) bool {
+func (m *Manager) isHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
+	if !m.trustedProxies.contains(r.RemoteAddr) {
+		return false
+	}
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+// trustedProxySet 只接受显式配置的代理地址或网段。
+type trustedProxySet struct {
+	prefixes []netip.Prefix
+}
+
+func buildTrustedProxies(values []string) trustedProxySet {
+	set := trustedProxySet{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(value); err == nil {
+			set.prefixes = append(set.prefixes, prefix.Masked())
+			continue
+		}
+		if addr, err := netip.ParseAddr(value); err == nil {
+			bits := 32
+			if addr.Is6() {
+				bits = 128
+			}
+			set.prefixes = append(set.prefixes, netip.PrefixFrom(addr, bits))
+		}
+	}
+	return set
+}
+
+func (s trustedProxySet) contains(remoteAddr string) bool {
+	host := remoteIP(remoteAddr)
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	for _, prefix := range s.prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func truncate(value string, limit int) string {

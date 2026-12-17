@@ -6,7 +6,7 @@ import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import ReactECharts from 'echarts-for-react'
-import request from '../../utils/request'
+import request, { extractErrorMessage } from '../../utils/request'
 import {
   SkxTable, StatusTag, VulnCount, EmptyState, formatDateTime, formatDuration,
 } from '../../components/common'
@@ -87,7 +87,7 @@ const ScanTaskList: React.FC = () => {
           message.success('任务已成功终止')
           await tasksQuery.refetch()
         } catch (err: any) {
-          message.error(err?.response?.data?.error || '终止任务失败，请稍后重试')
+          message.error(extractErrorMessage(err, '终止任务失败，请稍后重试'))
         }
       },
     })
@@ -140,7 +140,7 @@ const ScanTaskList: React.FC = () => {
         <VulnCount
           count={count}
           maxSeverity={row.maxSeverity}
-          onClick={count > 0 ? () => navigate(`/vulnerabilities?task_id=${row.id}`) : undefined}
+          onClick={count > 0 ? () => navigate(`/offense/findings?task_id=${row.id}`) : undefined}
         />
       ),
     },
@@ -190,7 +190,7 @@ const ScanTaskList: React.FC = () => {
             setPage(1)
           }}
         />
-        <Button icon={<PlusOutlined />} onClick={() => navigate('/scan/create')}>
+        <Button icon={<PlusOutlined />} onClick={() => navigate('/offense/campaigns/new')}>
           新建任务
         </Button>
         <Button
@@ -218,7 +218,7 @@ const ScanTaskList: React.FC = () => {
             title="暂无扫描任务"
             description="请前往创建任务页面启动扫描"
             actionText="创建扫描任务"
-            onAction={() => navigate('/scan/create')}
+            onAction={() => navigate('/offense/campaigns/new')}
             simple
           />
         ) : (
@@ -249,8 +249,8 @@ const ScanTaskList: React.FC = () => {
         footer={selectedTask ? (
           <Space>
             <Button onClick={() => setDetailVisible(false)}>关闭</Button>
-            <Button onClick={() => navigate(`/vulnerabilities?task_id=${selectedTask.id}`)}>查看漏洞</Button>
-            <Button onClick={() => navigate(`/vulnerabilities?baseline=${selectedTask.id}`)}>修复对比</Button>
+            <Button onClick={() => navigate(`/offense/findings?task_id=${selectedTask.id}`)}>查看漏洞</Button>
+            <Button onClick={() => navigate(`/offense/findings?baseline=${selectedTask.id}`)}>修复对比</Button>
             <Button type="primary" onClick={() => navigate(`/reports?task_id=${selectedTask.id}`)}>导出报告</Button>
           </Space>
         ) : null}

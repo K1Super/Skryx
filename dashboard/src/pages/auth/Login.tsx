@@ -15,7 +15,6 @@ const USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$/
 
 const Brand: React.FC = () => (
   <div className="skx-auth-brand">
-    <img className="skx-auth-mark" src="/favicon.ico" alt="Skryx" />
     <span>
       <span className="skx-auth-wordmark">Skryx</span>
       <span className="skx-auth-tagline">Security Platform</span>

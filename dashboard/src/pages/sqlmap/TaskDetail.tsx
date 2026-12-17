@@ -210,7 +210,7 @@ export default function TaskDetail() {
               type="text"
               icon={<ArrowLeftOutlined />}
               aria-label="返回 SQL 注入任务列表"
-              onClick={() => navigate('/sqlmap')}
+              onClick={() => navigate('/offense/exploit')}
             />
             <BugOutlined style={{ color: 'var(--skx-label-2)' }} />
             <Text strong>任务详情</Text>

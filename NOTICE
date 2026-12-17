@@ -1,0 +1,11 @@
+# NOTICE
+
+Skryx 攻防一体平台发布包
+
+- 版本与构建信息见发布包内的 `VERSION` 与 `docs/deployment.md`
+- 第三方组件与许可证清单见 `LICENSES/THIRD_PARTY.md`
+- OWASP Core Rule Set v4 以 Apache-2.0 许可随二进制分发
+- SQLMap 不随包分发，需用户自行安装并遵守其 GPLv2 许可
+- 项目自身许可证由发布方确定；若再分发，请保留本 NOTICE 与 LICENSES 目录
+
+安全提示：发布包内不包含数据库口令、管理令牌、TLS 私钥或 MITM CA 私钥，这些密钥必须由部署方在目标环境生成并妥善保管。
